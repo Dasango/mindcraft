@@ -1,0 +1,16 @@
+{
+    "name": "mindcraft-mcp",
+    "private": true,
+    "type": "module",
+    "description": "Keyless MCP server for MindCraft: drives the bot with native MCP tool calls, no model API keys.",
+    "scripts": {
+        "start": "node server.js",
+        "test": "node --test \"tests/unit/*.test.js\"",
+        "test:agent": "node tests/agent/run.js"
+    },
+    "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.32.2",
+        "socket.io-client": "^4.7.2",
+        "zod": "^4.6.7"
+    }
+}
