@@ -7,11 +7,48 @@
 // Existing repo code is only imported, never modified.
 
 import { spawn, execSync } from 'child_process';
-import { existsSync, openSync, closeSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
+import { existsSync, statSync, openSync, closeSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { io } from 'socket.io-client';
+import { BotStore } from './store.js';
+import {
+    parseChatLogLine, isNoiseText, decodeDisconnectReason, healthTransition,
+    parseIntent, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
+    scanBandHeight, wanderTarget, fleeTarget,
+} from './live.js';
+
+export { parseScanBlocks, surfaceProfile, parseIntent } from './live.js';
+
+/** "- oak_log: 4" lines of !inventory -> {oak_log: 4}. */
+export function parseInventoryText(text) {
+    const counts = {};
+    for (const m of String(text ?? '').matchAll(/^- (\w+): (\d+)$/gm)) counts[m[1]] = Number(m[2]);
+    return counts;
+}
+
+function lev(a, b) {
+    const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return dp[a.length][b.length];
+}
+
+/** Does the message name this bot (exact token, or a typo within edit distance 2)? */
+function nameFuzzyMatch(text, name) {
+    const words = String(text ?? '').toLowerCase().split(/[^a-z0-9_]+/i).filter(Boolean);
+    const n = String(name).toLowerCase();
+    return words.some(w => w === n || (w.length >= 4 && lev(w, n) <= 2));
+}
+
+function findBadParam(value, path = '') {
+    if (value === null || value === undefined || (typeof value === 'number' && Number.isNaN(value))) return path || '(root)';
+    if (Array.isArray(value)) for (let i = 0; i < value.length; i++) { const f = findBadParam(value[i], `${path}[${i}]`); if (f) return f; }
+    else if (typeof value === 'object') for (const [k, v] of Object.entries(value)) { const f = findBadParam(v, path ? `${path}.${k}` : k); if (f) return f; }
+    return null;
+}
 
 const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -143,17 +180,68 @@ export class MindServerBridge {
         this.bot_output = [];   // ring buffer of 'bot-output' (what the bot said/printed), newest last
         this.child = null;      // the main.js process this bridge spawned, if any
         this.child_info = null; // {log_path, profile_path, dir}
+        this.store = options.store ?? (options.storeDir ? new BotStore(options.storeDir) : null);
+        this.inbox = [];
+        this.events = [];
+        this.jobs = new Map();
+        this._seq = 0;
+        this._prev_states = {};
+        this._state_at = {};
+        this._dead_latched = new Set();
+        this._log_offset = 0;
+        this._log_timer = null;
+        this._external_log_path = options.logPath ?? null;
+        this._spawned_username = null;
+        this._chat_last = {};
+        this._chat_busy = new Set();
+        this._wander_stop = new Set();
+        this._idle_timer = null;
+        // Built-in chat watcher: this MCP server is its own long-lived process, so IT polls
+        // the bot log and reacts in game to player chat. No external script to remember.
+        // On by default in production (server.js main always sets a storeDir).
+        this.chat_watch = options.chatWatch ?? !!options.storeDir;
+        if (this._external_log_path) this._ensureLogTimer();
     }
 
     _createSocket() {
         const socket = this._socket_factory(`http://localhost:${this.mindserver_port}`, { reconnection: false });
-        socket.on('agents-status', (agents) => { this.agents = Array.isArray(agents) ? agents : []; });
-        socket.on('state-update', (states) => { if (states && typeof states === 'object') this.states = states; });
+        socket.on('agents-status', (agents) => {
+            const next = Array.isArray(agents) ? agents : [];
+            for (const a of this.agents) {
+                const now_a = next.find(x => x.name === a.name);
+                if (a.in_game && now_a && !now_a.in_game)
+                    this._pushEvent('bot_disconnected', a.name, { detail: 'left the game (see bot log for reason)' });
+            }
+            this.agents = next;
+        });
+        socket.on('state-update', (states) => {
+            if (!states || typeof states !== 'object') return;
+            for (const [name, state] of Object.entries(states)) {
+                if (state?.gameplay) this._state_at[name] = Date.now();
+                if (state?.gameplay?.health > 0) this._dead_latched.delete(name);
+                const transitions = healthTransition(this._prev_states[name], state);
+                if (state?.gameplay) this._prev_states[name] = state;
+                for (const t of transitions) {
+                    if (t.type === 'bot_died') {
+                        if (this._dead_latched.has(name)) continue;
+                        this._dead_latched.add(name);
+                        try { this.store?.addEvent(name, 'bot_died', t.detail); } catch { /* ignore */ }
+                    }
+                    this._pushEvent(t.type, name, t.detail);
+                    if (t.type === 'bot_damaged') this._maybeReactToDamage(name, t.detail);
+                }
+            }
+            this.states = states;
+        });
         // The MindServer rebroadcasts agent chat/print output as 'bot-output'; without this
         // listener in-game chat died in the bot log and never reached the MCP host.
         socket.on('bot-output', (agentName, message) => {
             this.bot_output.push({ agent: agentName, message: String(message), at: new Date().toISOString() });
             if (this.bot_output.length > 200) this.bot_output.splice(0, this.bot_output.length - 200);
+            const text = String(message ?? '');
+            const chatM = /^([A-Za-z0-9_]{3,16}):\s+(.*)$/.exec(text.trim());
+            const kind = isNoiseText(text, null) ? 'noise' : chatM && chatM[1] !== agentName ? 'chat' : 'bot';
+            this._pushInbox({ agent: agentName, from: chatM && chatM[1] !== agentName ? chatM[1] : agentName, text: chatM && chatM[1] !== agentName ? chatM[2] : text, kind });
             this.log(`[bot-output] ${agentName}: ${message}`);
         });
         socket.on('connect', () => socket.emit('listen-to-agents'));
@@ -266,11 +354,18 @@ export class MindServerBridge {
      * Resolves when the command finishes; long actions (collecting, crafting) take a while.
      */
     async runCommand(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS } = {}) {
+        // An invalid command makes the bot announce its validation error in open game chat
+        // ("The command has no name" spam). Refuse invalid commands here; emit nothing.
+        if (typeof name !== 'string' || !name.trim())
+            return { result: null, error: `Refusing to send a nameless command (would spam game chat). Got name=${JSON.stringify(name)}.` };
+        const bad = findBadParam(params ?? {});
+        if (bad) return { result: null, error: `Refusing to send "${name}": param ${bad} is null/undefined/NaN.` };
         const agent = agent_name ?? this.defaultAgentName();
         if (!agent) return { result: null, error: 'No agent to run the command on. Call start_bot first.' };
         if (!(await this._ensureConnected(3000)))
             return { result: null, error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         const res = await this._emitAck('run-command', timeout_ms, agent, { from: 'MCP', name, params: params ?? {} });
+        try { this.store?.recordCommand(agent, name, params ?? {}, !res?.error); } catch { /* memory never breaks a command */ }
         return { result: res?.result ?? null, error: res?.error ?? null };
     }
 
@@ -279,6 +374,7 @@ export class MindServerBridge {
         if (!agent) return { error: 'No agent to send chat to. Call start_bot first.' };
         if (!(await this._ensureConnected(3000))) return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         this.socket.emit('send-message', agent, { from, message: String(message) });
+        this._pushInbox({ agent, to: agent, from, text: String(message), kind: 'chat_sent' });
         return { sent: true, agent };
     }
 
@@ -294,6 +390,650 @@ export class MindServerBridge {
         return await this._emitAck('set-mode', 5000, name, mode_name, !!on);
     }
 
+    _pushInbox(entry) {
+        const item = { id: ++this._seq, at: new Date().toISOString(), read: false, ...entry };
+        this.inbox.push(item);
+        if (this.inbox.length > 500) this.inbox.splice(0, this.inbox.length - 500);
+        return item;
+    }
+
+    _pushEvent(type, agent, detail) {
+        const ev = { type, agent, detail: detail ?? null, at: new Date().toISOString() };
+        this.events.push(ev);
+        if (this.events.length > 200) this.events.splice(0, this.events.length - 200);
+        this.log(`[event] ${type} ${agent ?? ''} ${JSON.stringify(detail ?? '')}`.trim());
+        return ev;
+    }
+
+    _ensureLogTimer() {
+        if (this._log_timer) return;
+        this._log_timer = setInterval(() => { try { this._pollSpawnLog(); } catch { /* ignore */ } }, 1000);
+        this._log_timer.unref?.();
+    }
+
+    setChatWatch(on) {
+        this.chat_watch = !!on;
+        if (on) this._ensureLogTimer();
+        return { chat_watch: this.chat_watch };
+    }
+
+    /**
+     * Player chat lives only in the bot log (mock model never re-emits it). Tail it.
+     * Only "<bot> received message from ..." lines count (see live.js parseChatLogLine):
+     * the nameless duplicate line used to attribute beto's whispers to andy.
+     */
+    _pollSpawnLog() {
+        const log_path = this.child_info?.log_path ?? this._external_log_path;
+        if (!log_path) return 0;
+        let text;
+        try {
+            if (statSync(log_path).size < this._log_offset) this._log_offset = 0;
+            text = readFileSync(log_path, 'utf8').slice(this._log_offset);
+            const complete = text.slice(0, text.lastIndexOf('\n') + 1);
+            this._log_offset += complete.length;
+            text = complete;
+        } catch { return 0; }
+        let found = 0;
+        for (const line of text.split('\n')) {
+            const chat = parseChatLogLine(line);
+            if (chat) {
+                const key = `${chat.agent}|${chat.from}|${chat.text}`;
+                if (Date.now() - (this._chat_last[key] ?? 0) < 4000) continue;
+                this._chat_last[key] = Date.now();
+                const item = this._pushInbox({ agent: chat.agent, from: chat.from, text: chat.text, kind: isNoiseText(chat.text, chat.from) ? 'noise' : 'player_chat' });
+                found++;
+                this._maybeReactToChat(item);
+            } else if (/\[LoginGuard\]|Disconnected:/.test(line)) {
+                this._pushEvent('bot_disconnected', this._spawned_username ?? this.defaultAgentName(), { detail: decodeDisconnectReason(line.replace(/.*\[LoginGuard\]\s*/, '').trim()) });
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Knockback workaround from inside MCP: vanilla knockback on a bot is immediately
+     * cancelled by its pathfinder walking back, so from the player's seat the hit looks
+     * like nothing happened. When a HUMAN player damages a bot, make it visibly move AWAY
+     * from the attacker (flee direction), debounced. Bot-vs-bot damage does not trigger it.
+     */
+    _maybeReactToDamage(name, detail) {
+        if (!this.chat_watch) return;
+        const botNames = new Set(this.agents.filter(a => a.in_game).map(a => a.name));
+        const source = (detail?.possible_sources ?? []).find(s => !botNames.has(s));
+        if (!source) return;
+        const now = Date.now();
+        if (now - (this._kb_last?.[name] ?? 0) < 3000) return;
+        (this._kb_last ??= {})[name] = now;
+        void (async () => {
+            try {
+                const r = await this.fleeFrom(name, { player: source });
+                this._pushEvent('knockback_reaction', name, { source, fled_to: r.flee_to ?? null, ok: r.moved ?? false, error: r.error ?? null });
+            } catch (e) {
+                this._pushEvent('knockback_reaction', name, { source, error: e?.message ?? String(e) });
+            }
+        })().catch(() => {});
+    }
+
+    _maybeReactToChat(entry) {
+        if (!this.chat_watch || entry.kind !== 'player_chat' || !entry.from) return;
+        if (['MCP', 'system'].includes(entry.from)) return;
+        const in_game = this.agents.filter(a => a.in_game).map(a => a.name);
+        if (in_game.includes(entry.from)) return;
+        // Routing (global vs addressed): if the text NAMES exactly one bot (exact or fuzzy,
+        // e.g. a typo'd name), only that bot reacts — even if this log entry came from another
+        // bot's process (global chat). If it names several or none, the entry's own bot acts
+        // (global unnamed -> both bots have an entry -> both react; whisper -> only the target logs it).
+        const named = in_game.filter(n => nameFuzzyMatch(entry.text, n));
+        const bot = named.length === 1 ? named[0] : (in_game.includes(entry.agent) ? entry.agent : (in_game[0] ?? entry.agent ?? this._spawned_username));
+        if (!bot || this._chat_busy.has(bot)) return;
+        this._chat_busy.add(bot);
+        void this._executeIntent(bot, entry)
+            .catch(e => this._pushEvent('chat_reaction', bot, { text: entry.text, error: e?.message ?? String(e) }))
+            .finally(() => this._chat_busy.delete(bot));
+    }
+
+    /** Execute every intent found in one chat message, in order (come -> fight -> dance...). */
+    async _executeIntent(bot, entry) {
+        const known = [...new Set([...this.agents.filter(a => a.in_game).map(a => a.name), ...Object.values(this.states).flatMap(s => s?.nearby?.humanPlayers ?? [])])];
+        let steps = parseIntent(entry.text, known);
+        if (!steps.length) steps = [{ action: 'come' }];
+        const done = [];
+        for (const step of steps) {
+            if (step.action === 'come') {
+                const r = await this.runCommand(bot, 'goTo', { target: { player: entry.from }, closeness: 2 }, { timeout_ms: 45000 });
+                done.push({ ...step, ok: !r.error, detail: r.error ?? String(r.result ?? '').slice(0, 100) });
+            } else if (step.action === 'attack' && step.target?.bots) {
+                const two = this.agents.filter(a => a.in_game).map(a => a.name).slice(0, 2);
+                if (two.length < 2) { done.push({ ...step, ok: false, detail: 'needs two bots in game' }); continue; }
+                const f = await this.fightMatch(two[0], two[1], { timeout_ms: 30000 });
+                done.push({ ...step, ok: f.both_damaged, detail: `both_damaged=${f.both_damaged} concurrent=${f.concurrent_damage} min=${JSON.stringify(f.min_hp)}` });
+            } else if (step.action === 'attack') {
+                const r = await this.runCommand(bot, 'attack', { target: step.target }, { timeout_ms: 90000 });
+                done.push({ ...step, ok: !r.error, detail: r.error ?? String(r.result ?? '').slice(0, 100) });
+            } else if (step.action === 'dance') {
+                this.startDance(bot, { seconds: 15 }); done.push({ ...step, ok: true, detail: 'dance job started' });
+            } else if (step.action === 'wander') {
+                this.startWander(bot, { radius: 8, seconds: 30 }); done.push({ ...step, ok: true, detail: 'wander job started' });
+            } else if (step.action === 'house') {
+                const material = /madera|wood|planks|tablas/.test(entry.text.toLowerCase()) ? 'oak_planks' : /tierra|dirt/.test(entry.text.toLowerCase()) ? 'dirt' : 'dirt';
+                const furniture = /mesa|horno|table|furnace/.test(entry.text.toLowerCase());
+                const h = await this.buildDirtHouse(bot, entry.from, { material, furniture });
+                done.push({ ...step, ok: !h.error, detail: h.error ?? `boxes=${h.boxes} at ${JSON.stringify(h.origin)}` });
+            } else if (step.action === 'collect') {
+                const c = await this.collectVerified(bot, step.material, 2);
+                done.push({ ...step, ok: c.ok, detail: `gained=${c.gained} exact=${c.exact} error=${c.error ?? '-'}` });
+            }
+        }
+        this._pushEvent('chat_reaction', bot, { text: entry.text, steps: done });
+    }
+
+    getInbox(agent_name, { unread_only = false, include_noise = false } = {}) {
+        this._pollSpawnLog();
+        const items = this.inbox.filter(i =>
+            (!agent_name || i.agent === agent_name || (i.to && i.to === agent_name))
+            && (include_noise || i.kind !== 'noise')
+            && (!unread_only || !i.read));
+        for (const i of items) i.read = true;
+        return { messages: items, unread: this.inbox.filter(i => !i.read && i.kind !== 'noise').length };
+    }
+
+    getEvents(agent_name, limit = 50) {
+        this._pollSpawnLog();
+        return { events: this.events.filter(e => !agent_name || e.agent === agent_name).slice(-limit) };
+    }
+
+    startJob(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS } = {}) {
+        const id = `job-${++this._seq}`;
+        const job = { id, agent: agent_name ?? this.defaultAgentName(), name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
+        this.jobs.set(id, job);
+        const watchdog = setTimeout(() => {
+            if (job.status === 'running') { job.status = 'error'; job.error = 'job timed out (no ack from the bot)'; job.outcome = 'unreached'; job.ended_at = new Date().toISOString(); }
+        }, timeout_ms > 0 ? timeout_ms + 5000 : 600000);
+        watchdog.unref?.();
+        this.runCommand(job.agent, name, job.params, { timeout_ms }).then(res => {
+            clearTimeout(watchdog);
+            job.status = res.error ? 'error' : 'done';
+            job.outcome = res.error ? 'error' : /not reach|unable to reach|pathfinding stopped|no path found|path not found/i.test(String(res.result ?? '')) ? 'unreached' : 'ok';
+            job.result = res.result ?? null; job.error = res.error ?? null; job.ended_at = new Date().toISOString();
+        }).catch(e => { clearTimeout(watchdog); job.status = 'error'; job.error = e?.message ?? String(e); job.outcome = 'error'; job.ended_at = new Date().toISOString(); });
+        return job;
+    }
+
+    _customJob(agent_name, name, params, fn) {
+        const id = `job-${++this._seq}`;
+        const job = { id, agent: agent_name ?? this.defaultAgentName(), name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
+        this.jobs.set(id, job);
+        Promise.resolve().then(() => fn(job)).then(result => {
+            job.status = 'done'; job.result = result ?? null; job.outcome = 'ok'; job.ended_at = new Date().toISOString();
+        }).catch(e => { job.status = 'error'; job.error = e?.message ?? String(e); job.outcome = 'error'; job.ended_at = new Date().toISOString(); });
+        return job;
+    }
+
+    jobStatus(id) { const job = this.jobs.get(id); return job ? { ...job } : { error: `No job "${id}".` }; }
+    listJobs(agent_name) { return { jobs: [...this.jobs.values()].filter(j => !agent_name || j.agent === agent_name).map(j => ({ ...j })) }; }
+
+    /** Launch several commands truly at once: every emit happens before any await. */
+    runParallel(items) {
+        if (!Array.isArray(items) || !items.length) return { error: 'run_parallel needs a non-empty items array.' };
+        const emitted_at = new Date().toISOString();
+        const jobs = items.map(item => this.startJob(item.agent, item.name, item.params ?? {}, item.timeout_ms !== undefined ? { timeout_ms: item.timeout_ms } : {}));
+        return { emitted_at, jobs };
+    }
+
+    async messageBot(from_agent, recipient, message, interrupt = false) {
+        const from = from_agent ?? this.defaultAgentName();
+        if (!from) return { error: 'No sending bot. Call start_bot first.' };
+        const res = await this.runCommand(from, 'messageBot', { recipient, message: String(message), interrupt: !!interrupt });
+        if (res.error) return { error: res.error };
+        const targets = recipient === '*' ? this.agents.filter(a => a.name !== from).map(a => a.name) : [recipient];
+        for (const to of targets) {
+            this._pushInbox({ agent: to, to, from, text: String(message), kind: 'bot_message' });
+            try { this.store?.addEvent(to, 'bot_message', { from, message: String(message) }); } catch { /* ignore */ }
+        }
+        return { sent: true, from, to: recipient, result: res.result };
+    }
+
+    async _waitFreshState(name, timeout_ms = 3000) {
+        const deadline = Date.now() + timeout_ms;
+        while (Date.now() < deadline) {
+            const at = this._state_at[name];
+            if (at && Date.now() - at < 2000 && this.states[name]?.gameplay?.position) return true;
+            await sleep(120);
+        }
+        const at = this._state_at[name];
+        return !!(at && Date.now() - at < 2000 && this.states[name]?.gameplay?.position);
+    }
+
+    _boxOccupants(x1, y1, z1, x2, y2, z2) {
+        const [min_x, max_x] = [Math.min(x1, x2), Math.max(x1, x2)];
+        const [min_y, max_y] = [Math.min(y1, y2), Math.max(y1, y2)];
+        const [min_z, max_z] = [Math.min(z1, z2), Math.max(z1, z2)];
+        const inside = [];
+        for (const [name, state] of Object.entries(this.states)) {
+            const p = state?.gameplay?.position;
+            if (!p) continue;
+            const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
+            if (fx >= min_x && fx <= max_x && fz >= min_z && fz <= max_z && fy - 1 <= max_y && fy + 1 >= min_y)
+                inside.push({ name, position: { x: fx, y: fy, z: fz } });
+        }
+        return inside;
+    }
+
+    /** fillBlocks that refuses any box containing a bot (that is what disconnected it). Fail-closed on unknown positions. */
+    async fillBlocksSafe(agent_name, params, { move_out = false } = {}) {
+        const { x1, y1, z1, x2, y2, z2 } = params ?? {};
+        for (const [k, v] of Object.entries({ x1, y1, z1, x2, y2, z2 }))
+            if (!Number.isInteger(v)) return { error: `fill_blocks_safe needs integer ${k}, got ${JSON.stringify(v)}.` };
+        const names = new Set(this.agents.filter(a => a.in_game).map(a => a.name));
+        if (agent_name) names.add(agent_name);
+        for (const n of names) {
+            if (!(await this._waitFreshState(n, 3000)))
+                return { error: `Refusing fill: cannot confirm where ${n} is right now (no state <2s old).`, occupants: [] };
+        }
+        let occupants = this._boxOccupants(x1, y1, z1, x2, y2, z2);
+        if (occupants.length) {
+            if (!move_out) return { error: `Refusing fill: bot(s) inside the box (${occupants.map(o => o.name).join(', ')}). Call with move_out:true to walk them out first.`, occupants };
+            const [min_x, max_x] = [Math.min(x1, x2), Math.max(x1, x2)];
+            const [min_z, max_z] = [Math.min(z1, z2), Math.max(z1, z2)];
+            for (const occ of occupants) {
+                const { x, y, z } = occ.position;
+                const cands = [[min_x - 3, y, z], [max_x + 3, y, z], [x, y, min_z - 3], [x, y, max_z + 3]]
+                    .sort((a, b) => Math.hypot(a[0] - x, a[2] - z) - Math.hypot(b[0] - x, b[2] - z));
+                const [tx, ty, tz] = cands[0];
+                const moved = await this.runCommand(occ.name, 'goTo', { target: { block_loc: [tx, ty, tz] }, closeness: 0 }, { timeout_ms: 30000 });
+                if (moved.error) return { error: `Could not move ${occ.name} out of the fill box: ${moved.error}`, occupants };
+            }
+            await sleep(400);
+            for (const occ of occupants) await this._waitFreshState(occ.name, 3000);
+            occupants = this._boxOccupants(x1, y1, z1, x2, y2, z2);
+            if (occupants.length) return { error: `Still occupied after moving out: ${occupants.map(o => o.name).join(', ')}. Fill refused.`, occupants };
+        }
+        const res = await this.runCommand(agent_name, 'fillBlocks', params);
+        return { filled: !res.error, moved_out: !!move_out, result: res.result, error: res.error };
+    }
+
+    async _inventoryCounts(agent_name) {
+        const res = await this.runCommand(agent_name, 'inventory', {}, { timeout_ms: 15000 });
+        if (res.error) return { error: res.error };
+        return { counts: parseInventoryText(res.result) };
+    }
+
+    async collectVerified(agent_name, type, num) {
+        const agent = agent_name ?? this.defaultAgentName();
+        const before = await this._inventoryCounts(agent);
+        if (before.error) return { error: before.error };
+        const res = await this.runCommand(agent, 'collectBlocks', { type, num }, { timeout_ms: 180000 });
+        const after = await this._inventoryCounts(agent);
+        const gained = after.error ? null : (after.counts?.[type] ?? 0) - (before.counts[type] ?? 0);
+        return { agent, type, requested: num, before: before.counts[type] ?? 0, after: after.counts?.[type] ?? null, gained, exact: gained === num, ok: gained !== null && gained >= num && !res.error, result: res.result, error: res.error ?? after.error ?? null };
+    }
+
+    async _scanRegion(agent, box, depth = 0) {
+        const res = await this.runCommand(agent, 'scanBlocks', box, { timeout_ms: 20000 });
+        if (res.error) return { results: [], errors: [res.error] };
+        const parsed = parseScanBlocks(res.result);
+        if (parsed.layers) return { results: [parsed], errors: [] };
+        const w = box.x2 - box.x1 + 1, d = box.z2 - box.z1 + 1;
+        if (depth > 8 || (w === 1 && d === 1)) return { results: [], errors: [parsed.error ?? 'scan failed'] };
+        const halves = w >= d
+            ? [{ ...box, x2: box.x1 + Math.floor(w / 2) - 1 }, { ...box, x1: box.x1 + Math.floor(w / 2) }]
+            : [{ ...box, z2: box.z1 + Math.floor(d / 2) - 1 }, { ...box, z1: box.z1 + Math.floor(d / 2) }];
+        const results = [], errors = [];
+        for (const half of halves) {
+            const sub = await this._scanRegion(agent, half, depth + 1);
+            results.push(...sub.results); errors.push(...sub.errors);
+        }
+        return { results, errors };
+    }
+
+    async getVision(agent_name, { radius = 6, half_height = 18 } = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { error: 'No bot named. Call start_bot first.' };
+        radius = Math.max(2, Math.min(12, Math.floor(radius)));
+        half_height = Math.max(4, Math.min(32, Math.floor(half_height)));
+        const state = await this.getState(agent, 3000);
+        if (state?.error) return { error: state.error };
+        const pos = state.gameplay.position;
+        const cx = Math.floor(pos.x), cy = Math.floor(pos.y), cz = Math.floor(pos.z);
+        const band = scanBandHeight(radius);
+        const results = [], errors = [];
+        for (let y1 = cy - half_height; y1 <= cy + half_height; y1 += band) {
+            const y2 = Math.min(cy + half_height, y1 + band - 1);
+            const scanned = await this._scanRegion(agent, { x1: cx - radius, y1, z1: cz - radius, x2: cx + radius, y2, z2: cz + radius });
+            results.push(...scanned.results); errors.push(...scanned.errors);
+        }
+        if (!results.length) return { error: `Vision scan failed: ${errors.join('; ') || 'no bands returned'}`, agent, position: pos };
+        const layers = mergeLayers(results);
+        const profile = surfaceProfile(layers, { x1: cx - radius, z1: cz - radius, x2: cx + radius, z2: cz + radius });
+        const below_res = await this.runCommand(agent, 'blockAt', { x: cx, y: cy - 1, z: cz }, { timeout_ms: 10000 });
+        const below_direct = /Block at \([^)]*\): (\w+)/.exec(below_res.result ?? '')?.[1] ?? null;
+        const ci = radius;
+        return {
+            agent, position: pos,
+            under_feet: { block_below: below_direct, from_state: state.surroundings?.below ?? null, agree: below_direct && state.surroundings?.below ? below_direct === state.surroundings.below : null, at_legs: state.surroundings?.legs ?? null, at_head: state.surroundings?.head ?? null },
+            surface: {
+                verdict: profile.verdict, range: profile.range ?? null, min_y: profile.min_y ?? null, max_y: profile.max_y ?? null,
+                mean_y: profile.mean_y ?? null, max_adjacent_step: profile.max_adjacent_step ?? null,
+                top_block_at_center: profile.topBlocks?.[ci]?.[ci] ?? null, partial: errors.length > 0,
+                heights: profile.heights, heightmap: heightmapRows(profile), reason: profile.reason ?? null,
+            },
+            scanned: { radius, half_height, bands: results.length, errors },
+        };
+    }
+
+    async buildDirtHouse(agent_name, player_name, { material = 'dirt', furniture = false } = {}) {
+        const bot = agent_name ?? this.defaultAgentName();
+        if (!bot || !player_name) return { error: 'build_house needs a bot and a player to build near.' };
+        const loc = await this.runCommand(bot, 'locate', { target: { player: player_name } }, { timeout_ms: 10000 });
+        const m = /\((-?\d+), (-?\d+), (-?\d+)\)/.exec(loc.result ?? '');
+        if (!m) return { error: `could not locate ${player_name}: ${loc.error ?? loc.result ?? 'no answer'}` };
+        const [px, py, pz] = m.slice(1).map(Number);
+        try { await this.setMode(bot, 'cheat', true); } catch { /* manual fill fallback */ }
+        const ox = px + 6, oy = py, oz = pz;
+        const boxes = [
+            { x1: ox, y1: oy, z1: oz, x2: ox + 4, y2: oy + 2, z2: oz },
+            { x1: ox, y1: oy, z1: oz + 4, x2: ox + 1, y2: oy + 2, z2: oz + 4 },
+            { x1: ox + 3, y1: oy, z1: oz + 4, x2: ox + 4, y2: oy + 2, z2: oz + 4 },
+            { x1: ox, y1: oy, z1: oz, x2: ox, y2: oy + 2, z2: oz + 4 },
+            { x1: ox + 4, y1: oy, z1: oz, x2: ox + 4, y2: oy + 2, z2: oz + 4 },
+            { x1: ox, y1: oy + 3, z1: oz, x2: ox + 4, y2: oy + 3, z2: oz + 4 },
+        ];
+        let done = 0;
+        for (const box of boxes) {
+            const res = await this.fillBlocksSafe(bot, { type: material, ...box }, { move_out: true });
+            if (res.error) return { error: res.error, boxes_done: done, origin: [ox, oy, oz] };
+            done++;
+        }
+        if (furniture) {
+            // crafting table + furnace inside on the floor (single blocks via safe fill)
+            for (const [type, x, z] of [['crafting_table', ox + 1, oz + 1], ['furnace', ox + 3, oz + 1]]) {
+                const res = await this.fillBlocksSafe(bot, { type, x1: x, y1: oy, z1: z, x2: x, y2: oy, z2: z }, { move_out: true });
+                if (res.error) return { error: `${type}: ${res.error}`, boxes_done: done, origin: [ox, oy, oz] };
+                done++;
+            }
+        }
+        return { built: true, boxes: done, origin: [ox, oy, oz], material, furniture, door_at: [ox + 2, oy, oz + 4] };
+    }
+
+    /** Build by verified steps: run, check, abort on first failure. Unverified steps are never "done". */
+    async runBuildPlan(agent_name, plan) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { error: 'No bot named. Call start_bot first.' };
+        if (!Array.isArray(plan?.steps) || !plan.steps.length) return { error: 'build_plan needs a non-empty steps array.' };
+        try { this.store?.setTask(agent, { title: plan.title ?? 'build plan', goal: plan.goal ?? null, steps: plan.steps.map(s => s.label) }); } catch { /* store optional */ }
+        const report = [];
+        for (let i = 0; i < plan.steps.length; i++) {
+            const step = plan.steps[i];
+            if (!step?.run?.name) { report.push({ label: step?.label ?? `(step ${i})`, status: 'failed', detail: 'missing run.name' }); return { ok: false, failed_at: i, steps: report }; }
+            const res = await this.runCommand(agent, step.run.name, step.run.params ?? {}, { timeout_ms: step.timeout_ms ?? 180000 });
+            if (res.error) { report.push({ label: step.label, status: 'failed', detail: `command error: ${res.error}` }); return { ok: false, failed_at: i, steps: report }; }
+            let verified = false;
+            let detail = 'no check (unverified)';
+            if (step.check && !['block_at', 'scan_count'].includes(step.check.type)) {
+                report.push({ label: step.label, status: 'failed', detail: `unknown check type "${step.check.type}"` });
+                return { ok: false, failed_at: i, steps: report };
+            }
+            if (step.check?.type === 'block_at') {
+                verified = true;
+                const r = await this.runCommand(agent, 'blockAt', { x: step.check.x, y: step.check.y, z: step.check.z }, { timeout_ms: 10000 });
+                const got = /Block at \([^)]*\): (\w+)/.exec(r.result ?? '')?.[1] ?? null;
+                detail = `blockAt(${step.check.x},${step.check.y},${step.check.z})=${got}, expected ${step.check.expect}`;
+                if (got !== step.check.expect) { report.push({ label: step.label, status: 'failed', detail }); return { ok: false, failed_at: i, steps: report }; }
+            } else if (step.check?.type === 'scan_count') {
+                verified = true;
+                const r = await this.runCommand(agent, 'scanBlocks', step.check.box, { timeout_ms: 20000 });
+                const parsed = parseScanBlocks(r.result);
+                const got = parsed.counts?.[step.check.expect_block] ?? 0;
+                detail = `scan_count ${step.check.expect_block}=${got}, expected >= ${step.check.min ?? 1}`;
+                if (r.error || got < (step.check.min ?? 1)) { report.push({ label: step.label, status: 'failed', detail: `${detail}${r.error ? ` (${r.error})` : ''}` }); return { ok: false, failed_at: i, steps: report }; }
+            }
+            if (verified) { try { this.store?.completeStep(agent, i, detail); } catch { /* ignore */ } }
+            report.push({ label: step.label, status: verified ? 'ok' : 'unverified', detail });
+        }
+        const unverified = report.filter(s => s.status === 'unverified').length;
+        return { ok: unverified === 0, unverified, steps: report };
+    }
+
+    async equipBestWeapon(agent_name) {
+        const agent = agent_name ?? this.defaultAgentName();
+        const inv = await this._inventoryCounts(agent);
+        if (inv.error) return { error: inv.error };
+        const priority = ['netherite_sword', 'diamond_sword', 'iron_sword', 'golden_sword', 'stone_sword', 'wooden_sword', 'netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'wooden_axe', 'bow', 'crossbow'];
+        const weapon = priority.find(w => inv.counts[w] > 0) ?? null;
+        if (!weapon) return { equipped: null, note: 'no weapon in inventory (fists only)' };
+        const res = await this.runCommand(agent, 'equip', { item_name: weapon }, { timeout_ms: 15000 });
+        return res.error ? { equipped: null, error: res.error } : { equipped: weapon };
+    }
+
+    async guardPlayer(agent_name, player) {
+        const agent = agent_name ?? this.defaultAgentName();
+        const weapon = await this.equipBestWeapon(agent);
+        await this.setMode(agent, 'self_defense', true);
+        await this.setMode(agent, 'aggression', true);
+        await this.setMode(agent, 'self_preservation', true);
+        const job = this.startJob(agent, 'follow', { target: { player }, seconds: -1 });
+        return { agent, guarding: player, weapon, follow_job: job.id, honest_limit: 'modes react to enemies near the BOT; follow keeps it near the player.' };
+    }
+
+    async hardenBot(agent_name) {
+        const agent = agent_name ?? this.defaultAgentName();
+        const out = {};
+        for (const mode of ['self_preservation', 'self_defense']) {
+            const r = await this.setMode(agent, mode, true);
+            out[mode] = r?.error ?? 'on';
+        }
+        return { agent, modes: out };
+    }
+
+    async fleeFrom(agent_name, threat) {
+        const agent = agent_name ?? this.defaultAgentName();
+        let threat_pos = threat && [threat.x, threat.y, threat.z].every(v => Number.isFinite(v)) ? threat : null;
+        if (!threat_pos && threat?.player) {
+            const r = await this.runCommand(agent, 'locate', { target: { player: threat.player } }, { timeout_ms: 10000 });
+            const m = /\((-?\d+), (-?\d+), (-?\d+)\)/.exec(r.result ?? '');
+            if (m) threat_pos = { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) };
+        }
+        if (!threat_pos) return { error: 'flee_from needs threat {x,y,z} or {player}' };
+        const state = await this.getState(agent, 2500);
+        if (state?.error) return { error: state.error };
+        const target = fleeTarget(state.gameplay.position, threat_pos, 16);
+        const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0 }, { timeout_ms: 30000 });
+        return { agent, threat: threat_pos, flee_to: target, moved: !res.error, error: res.error };
+    }
+
+    startWander(agent_name, { radius = 8, seconds = 60 } = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        this._wander_stop?.delete(agent);
+        return this._customJob(agent, 'wander', { radius, seconds }, async () => {
+            const deadline = Date.now() + seconds * 1000;
+            let hops = 0;
+            const first = await this.getState(agent, 2500);
+            const start = first?.gameplay?.position ?? null;
+            while (Date.now() < deadline && !this._wander_stop?.has(agent)) {
+                const state = await this.getState(agent, 1500);
+                if (state?.error || !state?.gameplay) break;
+                if (state.action?.kind === 'acting') { await sleep(600); continue; }
+                const target = wanderTarget(state.gameplay.position, radius);
+                const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 1 }, { timeout_ms: 12000 });
+                if (!res.error) hops++;
+            }
+            const end = (await this.getState(agent, 1500))?.gameplay?.position ?? null;
+            return { hops, start, end, stopped: this._wander_stop?.has(agent) ?? false };
+        });
+    }
+
+    startDance(agent_name, { seconds = 20 } = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        this._wander_stop?.delete(agent);
+        return this._customJob(agent, 'dance', { seconds }, async () => {
+            // Sneak (shift) has no bot command; dance = hops + arm swings is the ceiling.
+            const deadline = Date.now() + seconds * 1000;
+            let moves = 0;
+            while (Date.now() < deadline && !this._wander_stop?.has(agent)) {
+                const state = await this.getState(agent, 1200);
+                if (state?.error) break;
+                if (state.action?.kind === 'acting') { await sleep(500); continue; }
+                const t = wanderTarget(state.gameplay.position, 1);
+                const hop = await this.runCommand(agent, 'goTo', { target: { block_loc: [t.x, t.y, t.z] }, closeness: 0 }, { timeout_ms: 6000 });
+                await this.runCommand(agent, 'useOn', { tool_name: 'hand' }, { timeout_ms: 4000 }).catch(() => {});
+                if (!hop.error) moves++;
+            }
+            return { moves, honest_limit: 'no sneak/shift command exists; dance = hops + arm swings only' };
+        });
+    }
+
+    async stopWander(agent_name) {
+        const agent = agent_name ?? this.defaultAgentName();
+        (this._wander_stop ??= new Set()).add(agent);
+        const res = await this.runCommand(agent, 'stop', {}, { timeout_ms: 10000 });
+        return { agent, stopped: true, result: res.result, error: res.error };
+    }
+
+    setIdleWander(agent_name, on) {
+        if (!this.store) return { error: 'Bot memory store is not configured in this bridge.' };
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { error: 'No bot named. Call start_bot first.' };
+        try { this.store.setMeta(agent, 'idle_wander', !!on); } catch (e) { return { error: e.message }; }
+        if (on) this._ensureIdleTimer();
+        return { agent, idle_wander: !!on };
+    }
+
+    _ensureIdleTimer() {
+        if (this._idle_timer) return;
+        this._idle_timer = setInterval(() => {
+            try {
+                for (const [name, state] of Object.entries(this.states)) {
+                    if (!state?.gameplay || state.action?.kind !== 'idle') continue;
+                    if (!this.store?.get(name)?.meta?.idle_wander) continue;
+                    const busy = [...this.jobs.values()].some(j => j.agent === name && j.status === 'running' && ['wander', 'dance'].includes(j.name));
+                    if (!busy) this.startWander(name, { seconds: 25 });
+                }
+            } catch { /* ignore */ }
+        }, 2000);
+        this._idle_timer.unref?.();
+    }
+
+    /** Two bots fight for real: approach together, then both attacks in the same tick, health sampled over time. */
+    async fightMatch(agent_a, agent_b, { timeout_ms = 45000 } = {}) {
+        const a = agent_a, b = agent_b;
+        if (!a || !b || a === b) return { error: 'fight_match needs two different bots.' };
+        const pre_hp = { a: this.states[a]?.gameplay?.health ?? null, b: this.states[b]?.gameplay?.health ?? null };
+        const wa = await this.equipBestWeapon(a).catch(() => ({}));
+        const wb = await this.equipBestWeapon(b).catch(() => ({}));
+        await this.setMode(a, 'self_defense', true); await this.setMode(b, 'self_defense', true);
+        const approach = this.runParallel([
+            { agent: a, name: 'goTo', params: { target: { player: b }, closeness: 3 }, timeout_ms: 45000 },
+            { agent: b, name: 'goTo', params: { target: { player: a }, closeness: 3 }, timeout_ms: 45000 },
+        ]);
+        const approach_deadline = Date.now() + 40000;
+        while (approach.jobs.some(j => j.status === 'running') && Date.now() < approach_deadline) {
+            const pa = this.states[a]?.gameplay?.position, pb = this.states[b]?.gameplay?.position;
+            if (pa && pb && Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) < 4) break;
+            await sleep(400);
+        }
+        if (approach.jobs.some(j => j.status === 'running'))
+            await Promise.all([a, b].map(who => this.runCommand(who, 'stop', {}, { timeout_ms: 8000 }).catch(() => {})));
+        let launched = this.runParallel([
+            { agent: a, name: 'attack', params: { target: { player: b } }, timeout_ms: timeout_ms + 10000 },
+            { agent: b, name: 'attack', params: { target: { player: a } }, timeout_ms: timeout_ms + 10000 },
+        ]);
+        const t0 = Date.now();
+        const samples = [];
+        let first_damage = { a: null, b: null };
+        let start_hp = { a: pre_hp.a > 0 ? pre_hp.a : null, b: pre_hp.b > 0 ? pre_hp.b : null };
+        let min_hp = { a: Infinity, b: Infinity };
+        let seen_pos = { a: false, b: false }, died = { a: false, b: false };
+        while (Date.now() - t0 < timeout_ms) {
+            const [sa, sb] = [this.states[a], this.states[b]];
+            const ha = sa?.gameplay?.health, hb = sb?.gameplay?.health;
+            if (typeof ha === 'number' && typeof hb === 'number') {
+                if (ha > 0) { seen_pos.a = true; start_hp.a ??= ha; }
+                if (hb > 0) { seen_pos.b = true; start_hp.b ??= hb; }
+                if (seen_pos.a) min_hp.a = Math.min(min_hp.a, ha);
+                if (seen_pos.b) min_hp.b = Math.min(min_hp.b, hb);
+                if (seen_pos.a && ha <= 0) died.a = true;
+                if (seen_pos.b && hb <= 0) died.b = true;
+                const t = Date.now() - t0;
+                if (first_damage.a === null && start_hp.a !== null && ha < start_hp.a) first_damage.a = t;
+                if (first_damage.b === null && start_hp.b !== null && hb < start_hp.b) first_damage.b = t;
+                samples.push({ t, a_hp: ha, b_hp: hb, a_pos: sa.gameplay.position ?? null, b_pos: sb.gameplay.position ?? null, a_action: sa.action?.current ?? null, b_action: sb.action?.current ?? null });
+                if (died.a || died.b) break;
+            }
+            // A real fight lasts: if both attack commands ended (target escaped/gave up being
+            // chased) and nobody died, RE-LAUNCH both attacks instead of declaring it over.
+            // The fight only ends on a death or the full timeout — no early "done".
+            if (launched.jobs.every(j => j.status !== 'running')) {
+                if (Date.now() - t0 > timeout_ms - 2000) break;
+                launched = this.runParallel([
+                    { agent: a, name: 'attack', params: { target: { player: b } }, timeout_ms: timeout_ms + 10000 },
+                    { agent: b, name: 'attack', params: { target: { player: a } }, timeout_ms: timeout_ms + 10000 },
+                ]);
+            }
+            await sleep(400);
+        }
+        const both_damaged = min_hp.a < (start_hp.a ?? Infinity) && min_hp.b < (start_hp.b ?? Infinity);
+        const concurrent = both_damaged && first_damage.a !== null && first_damage.b !== null && Math.abs(first_damage.a - first_damage.b) < 1500;
+        await Promise.all([a, b].map(who => this.runCommand(who, 'stop', {}, { timeout_ms: 8000 }).catch(() => {})));
+        const report = {
+            a, b, weapons: { a: wa.equipped ?? null, b: wb.equipped ?? null }, launched_at: launched.emitted_at,
+            approach_outcomes: approach.jobs.map(j => j.outcome ?? j.status),
+            start_hp, min_hp: { a: min_hp.a === Infinity ? null : min_hp.a, b: min_hp.b === Infinity ? null : min_hp.b },
+            first_damage_ms: first_damage, both_damaged, concurrent_damage: concurrent,
+            winner: died.a ? b : died.b ? a : null,
+            samples: samples.slice(0, 200), sample_count: samples.length,
+            honest_limit: 'knockback: compare a_pos/b_pos between samples around first damage (positions included per sample)',
+        };
+        try { this.store?.addEvent(a, 'fight_match', { opponent: b, concurrent }); this.store?.addEvent(b, 'fight_match', { opponent: a, concurrent }); } catch { /* ignore */ }
+        return report;
+    }
+
+    _savedProfile(name) {
+        if (!this.store || !name) return null;
+        try { return this.store.get(name); } catch { return null; }
+    }
+
+    getBotMemory(agent_name) {
+        if (!this.store) return { error: 'Bot memory store is not configured in this bridge.' };
+        const name = agent_name ?? this.defaultAgentName();
+        if (!name) return { error: 'No bot named. Call start_bot first.' };
+        try { return { agent: name, memory: this.store.get(name) }; } catch (e) { return { error: e.message }; }
+    }
+
+    setBotTask(agent_name, task) {
+        if (!this.store) return { error: 'Bot memory store is not configured in this bridge.' };
+        const name = agent_name ?? this.defaultAgentName();
+        if (!name) return { error: 'No bot named. Call start_bot first.' };
+        try {
+            const record = task?.clear ? this.store.clearTask(name) : this.store.setTask(name, task);
+            return { agent: name, current_task: record.currentTask };
+        } catch (e) { return { error: e.message }; }
+    }
+
+    completeBotStep(agent_name, step, note) {
+        if (!this.store) return { error: 'Bot memory store is not configured in this bridge.' };
+        const name = agent_name ?? this.defaultAgentName();
+        if (!name) return { error: 'No bot named. Call start_bot first.' };
+        try { return { agent: name, current_task: this.store.completeStep(name, step, note).currentTask }; }
+        catch (e) { return { error: e.message }; }
+    }
+
+    setBotProfile(agent_name, personality, note) {
+        if (!this.store) return { error: 'Bot memory store is not configured in this bridge.' };
+        const name = agent_name ?? this.defaultAgentName();
+        if (!name) return { error: 'No bot named. Call start_bot first.' };
+        try { return { agent: name, memory: this.store.setProfile(name, { personality, note }) }; }
+        catch (e) { return { error: e.message }; }
+    }
+
+    async stopAgent(agent_name) {
+        const name = agent_name ?? this.defaultAgentName();
+        if (!name) return { error: 'No bot named to stop.' };
+        if (!(await this._ensureConnected(3000))) return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
+        this.socket.emit('stop-agent', name);
+        try { this.store?.addEvent(name, 'stopped', {}); } catch { /* ignore */ }
+        return { status: 'stopped', agent: name };
+    }
+
     status() {
         return {
             mindserver_port: this.mindserver_port,
@@ -304,6 +1044,10 @@ export class MindServerBridge {
             default_agent: this.defaultAgentName(),
             child_info: this.child_info,
             recent_bot_output: this.bot_output.slice(-20),
+            inbox_unread: this.inbox.filter(i => !i.read && i.kind !== 'noise').length,
+            chat_watch: this.chat_watch,
+            recent_events: this.events.slice(-20),
+            running_jobs: [...this.jobs.values()].filter(j => j.status === 'running').length,
         };
     }
 
@@ -355,6 +1099,9 @@ export class MindServerBridge {
         });
         this.child = child;
         this.child_info = { log_path, profile_path, dir, node_path };
+        this._spawned_username = username;
+        this._log_offset = 0;
+        this._ensureLogTimer();
         this.log(`spawned main.js (pid ${child.pid}, node ${node_path}) for ${username} at ${host}:${port}, log at ${log_path}`);
         return child;
     }
@@ -412,13 +1159,28 @@ export class MindServerBridge {
             const existing = agents.find(a => a.name === username);
             if (existing) {
                 if (!existing.in_game) this.socket.emit('start-agent', username);
-                if (await this._waitForAgent(username, 30000))
-                    return { status: 'running', reused: true, username, host, port, auth: resolved.auth };
+                if (await this._waitForAgent(username, 30000)) {
+                    try { this.store?.addEvent(username, 'started', { reused: true }); } catch { /* ignore */ }
+                    return { status: 'running', reused: true, username, host, port, auth: resolved.auth, saved_profile: this._savedProfile(username) };
+                }
                 return { status: 'error', error: `${username} is registered but did not join the game. Call bot_status to check.` };
             }
             if (agents.length) {
-                const names = agents.map(a => a.name).join(', ');
-                return { status: 'error', error: `A MindServer is already running on port ${this.mindserver_port} with agent(s): ${names}. Pass that username to start_bot to reuse it, or stop_bot first.` };
+                // Second bot joins the SAME MindServer via its create-agent API.
+                const created = await this._emitAck('create-agent', 30000, {
+                    profile: { name: username, model: { api: 'mock' } },
+                    host, port, auth: resolved.auth,
+                    minecraft_version: resolved.minecraft_version ?? 'auto',
+                    load_memory: false, init_message: '', render_bot_view: false,
+                });
+                if (created?.error) return { status: 'error', error: `create-agent for ${username} failed: ${created.error}` };
+                if (created && created.success === false)
+                    return { status: 'error', error: `create-agent for ${username} failed: ${created.error ?? 'unknown error'}` };
+                if (await this._waitForAgent(username, 45000)) {
+                    try { this.store?.addEvent(username, 'started', { created: true }); } catch { /* ignore */ }
+                    return { status: 'running', reused: false, created: true, username, host, port, auth: resolved.auth, saved_profile: this._savedProfile(username) };
+                }
+                return { status: 'error', error: `${username} was created but did not join the game. Call bot_status to check.` };
             }
             // A MindServer with no agents: fall through and spawn would clash on the port.
             return { status: 'error', error: `A MindServer is already running on port ${this.mindserver_port} but has no agents. Stop it (or start main.js) before calling start_bot.` };
@@ -437,8 +1199,10 @@ export class MindServerBridge {
             }
             try {
                 await this.connect(2000);
-                if (this._agentInGame(username))
-                    return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid };
+                if (this._agentInGame(username)) {
+                    try { this.store?.addEvent(username, 'started', { reused: false }); } catch { /* ignore */ }
+                    return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid, saved_profile: this._savedProfile(username) };
+                }
             } catch { /* not up yet */ }
             await sleep(400);
         }

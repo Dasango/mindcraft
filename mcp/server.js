@@ -55,13 +55,16 @@ export function createServer(bridge) {
             if (!Array.isArray(spec)) return false;
             let added = false;
             for (const tool of commandsToToolSchemas(spec)) {
+                // Typed tools must address a NON-default bot too, or a second bot is unreachable.
+                const inputSchema = 'agent' in tool.inputSchema ? tool.inputSchema : { ...tool.inputSchema, agent: agentParam };
                 const added_one = register(tool.name, {
                     description: tool.description,
-                    inputSchema: tool.inputSchema,
+                    inputSchema,
                     annotations: tool.annotations,
                 }, async (args) => {
-                    const target = bridge.defaultAgentName() ?? agent;
-                    const res = await bridge.runCommand(target, tool.name, args ?? {});
+                    const { agent: target_agent, ...params } = args ?? {};
+                    const target = target_agent ?? bridge.defaultAgentName() ?? agent;
+                    const res = await bridge.runCommand(target, tool.name, params);
                     return res.error ? err(res.error) : ok({ result: res.result });
                 });
                 added = added || added_one;
@@ -165,6 +168,263 @@ export function createServer(bridge) {
         return res?.error ? err(res.error) : ok(res);
     });
 
+    register('get_bot_memory', {
+        description: 'A bot\'s persistent memory: personality, current task with steps/done flags, notes, last command and events. Survives disconnects, death and restarts; start_bot hands it back as saved_profile.',
+        inputSchema: { agent: agentParam },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent }) => {
+        const res = bridge.getBotMemory(agent);
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('set_bot_task', {
+        description: 'Give a bot a persistent task (survives restarts): title/goal plus counted steps. clear:true removes it.',
+        inputSchema: {
+            agent: agentParam,
+            title: z.string().optional(),
+            goal: z.string().optional(),
+            steps: z.array(z.union([z.string(), z.object({ label: z.string(), done: z.boolean().optional(), note: z.string().optional() })])).optional(),
+            clear: z.boolean().optional(),
+        },
+        annotations: {},
+    }, async ({ agent, title, goal, steps, clear }) => {
+        const res = bridge.setBotTask(agent, { title, goal, steps, clear });
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('complete_bot_step', {
+        description: 'Mark one step of a bot\'s persistent task done (0-based index or exact label), with an optional note of what actually happened.',
+        inputSchema: {
+            agent: agentParam,
+            step_index: z.number().int().nonnegative().optional(),
+            step_label: z.string().optional(),
+            note: z.string().optional(),
+        },
+        annotations: {},
+    }, async ({ agent, step_index, step_label, note }) => {
+        const res = bridge.completeBotStep(agent, step_index ?? step_label, note);
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('set_bot_profile', {
+        description: 'Set a bot\'s persistent personality and/or append a memory note.',
+        inputSchema: {
+            agent: agentParam,
+            personality: z.union([z.string(), z.object({ summary: z.string().optional(), traits: z.array(z.string()).optional() })]).optional(),
+            note: z.string().optional(),
+        },
+        annotations: {},
+    }, async ({ agent, personality, note }) => {
+        const res = bridge.setBotProfile(agent, personality, note);
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('inbox', {
+        description: 'Attributed per-bot inbox: player chat from the game log tail, bot-to-bot messages, bot speech. Noise excluded unless include_noise. Reading marks read.',
+        inputSchema: { agent: agentParam, unread_only: z.boolean().optional(), include_noise: z.boolean().optional() },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, unread_only, include_noise }) => ok(bridge.getInbox(agent, { unread_only, include_noise })));
+
+    register('bot_events', {
+        description: 'Recent bot events: bot_died, bot_damaged (with possible_sources), bot_disconnected (decoded reason), chat_reaction (what the watcher did with a chat message).',
+        inputSchema: { agent: agentParam, limit: z.number().int().positive().optional() },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, limit }) => ok(bridge.getEvents(agent, limit ?? 50)));
+
+    register('set_chat_watch', {
+        description: 'Toggle the built-in chat watcher: when ON (default in production), Minecraft chat makes the addressed bot react IN GAME (come/fight any named target/dance/wander/house/collect) with no external process and no host turn.',
+        inputSchema: { on: z.boolean() },
+        annotations: { openWorldHint: true },
+    }, async ({ on }) => ok(bridge.setChatWatch(on)));
+
+    register('run_async', {
+        description: 'Start a bot command WITHOUT waiting: returns job_id immediately; poll job_status. outcome="unreached" when the bot never arrived.',
+        inputSchema: {
+            agent: agentParam,
+            name: z.string().min(1),
+            params: z.record(z.string(), z.unknown()).optional(),
+            timeout_ms: z.number().int().nonnegative().optional(),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, name, params, timeout_ms }) => ok(bridge.startJob(agent, name, params ?? {}, timeout_ms === undefined ? {} : { timeout_ms })));
+
+    register('job_status', {
+        description: 'Poll an async job: status + outcome + result/error.',
+        inputSchema: { id: z.string().min(1) },
+        annotations: { readOnlyHint: true },
+    }, async ({ id }) => {
+        const job = bridge.jobStatus(id);
+        return job.error && !job.name ? err(job.error) : ok(job);
+    });
+
+    register('list_jobs', {
+        description: 'All async jobs this bridge started, optionally for one bot.',
+        inputSchema: { agent: agentParam },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent }) => ok(bridge.listJobs(agent)));
+
+    register('run_parallel', {
+        description: 'Launch several commands on several bots TRULY at once: every command emitted before any awaited; each returns its own job_id.',
+        inputSchema: {
+            items: z.array(z.object({
+                agent: z.string().optional(),
+                name: z.string().min(1),
+                params: z.record(z.string(), z.unknown()).optional(),
+                timeout_ms: z.number().int().nonnegative().optional(),
+            })).min(1),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ items }) => ok(bridge.runParallel(items)));
+
+    register('message_bot', {
+        description: 'Bot-to-bot message through the sending bot\'s own !messageBot (recipient "*" = all other bots). Recorded in both inboxes.',
+        inputSchema: {
+            from_agent: agentParam.describe('The sending bot.'),
+            recipient: z.string().min(1),
+            message: z.string().min(1),
+            interrupt: z.boolean().optional(),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ from_agent, recipient, message, interrupt }) => {
+        const res = await bridge.messageBot(from_agent, recipient, message, interrupt ?? false);
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('fill_blocks_safe', {
+        description: 'fillBlocks that refuses any box containing a bot (that disconnected it before: /fill under its feet). move_out:true walks bots out and re-checks first.',
+        inputSchema: {
+            agent: agentParam,
+            type: z.string().min(1),
+            x1: z.number().int(), y1: z.number().int(), z1: z.number().int(),
+            x2: z.number().int(), y2: z.number().int(), z2: z.number().int(),
+            move_out: z.boolean().optional(),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async (args) => {
+        const { agent, move_out, ...params } = args ?? {};
+        const res = await bridge.fillBlocksSafe(agent, params, { move_out: !!move_out });
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('get_vision', {
+        description: 'Real surface profile: heights grid + verdict (flat/sloped/mountain/cliff) from scanBlocks bands, plus block under feet verified two ways.',
+        inputSchema: {
+            agent: agentParam,
+            radius: z.number().int().min(2).max(12).optional(),
+            half_height: z.number().int().min(4).max(32).optional(),
+        },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, radius, half_height }) => {
+        const res = await bridge.getVision(agent, { radius, half_height });
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('collect_verified', {
+        description: 'Collect N and report the REAL inventory delta (before/after). exact=true only if exactly N gained.',
+        inputSchema: { agent: agentParam, type: z.string().min(1), num: z.number().int().positive() },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, type, num }) => {
+        const res = await bridge.collectVerified(agent, type, num);
+        return res.error && res.gained === undefined ? err(res.error) : ok(res);
+    });
+
+    register('build_plan', {
+        description: 'Build by verified steps: each step runs then is checked (block_at/scan_count); first failed check ABORTS. Unchecked steps are "unverified", never done.',
+        inputSchema: {
+            agent: agentParam,
+            title: z.string().optional(),
+            goal: z.string().optional(),
+            steps: z.array(z.object({
+                label: z.string(),
+                run: z.object({ name: z.string().min(1), params: z.record(z.string(), z.unknown()).optional() }),
+                timeout_ms: z.number().int().nonnegative().optional(),
+                check: z.union([
+                    z.object({ type: z.literal('block_at'), x: z.number().int(), y: z.number().int(), z: z.number().int(), expect: z.string() }),
+                    z.object({ type: z.literal('scan_count'), box: z.object({ x1: z.number().int(), y1: z.number().int(), z1: z.number().int(), x2: z.number().int(), y2: z.number().int(), z2: z.number().int() }), expect_block: z.string(), min: z.number().int().nonnegative().optional() }),
+                ]).optional(),
+            })).min(1),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async ({ agent, title, goal, steps }) => {
+        const res = await bridge.runBuildPlan(agent, { title, goal, steps });
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('equip_best_weapon', {
+        description: 'Equip the best weapon carried (swords > axes > bow), or report fists-only honestly.',
+        inputSchema: { agent: agentParam },
+        annotations: { openWorldHint: true },
+    }, async ({ agent }) => {
+        const res = await bridge.equipBestWeapon(agent);
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('guard_player', {
+        description: 'Guard a player: best weapon, combat modes on, follow (async job).',
+        inputSchema: { agent: agentParam, player: z.string().min(1) },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, player }) => ok(await bridge.guardPlayer(agent, player)));
+
+    register('harden_bot', {
+        description: 'Switch self_preservation + self_defense ON for a bot.',
+        inputSchema: { agent: agentParam },
+        annotations: { openWorldHint: true },
+    }, async ({ agent }) => ok(await bridge.hardenBot(agent)));
+
+    register('flee_from', {
+        description: 'Flee AWAY from a threat {x,y,z} or {player}: destination computed opposite the threat.',
+        inputSchema: { agent: agentParam, x: z.number().optional(), y: z.number().optional(), z: z.number().optional(), player: z.string().optional() },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, x, y, z, player }) => {
+        const res = await bridge.fleeFrom(agent, player ? { player } : { x, y, z });
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('wander', {
+        description: 'Autonomous wander job: random hops in a radius, pausing while the bot has a real task.',
+        inputSchema: { agent: agentParam, radius: z.number().int().positive().optional(), seconds: z.number().int().positive().optional() },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, radius, seconds }) => ok(bridge.startWander(agent, { radius, seconds })));
+
+    register('dance', {
+        description: 'Dance job: hops + arm swings. HONEST LIMIT: sneak/shift has no bot command, so a true sneak-dance is impossible from here.',
+        inputSchema: { agent: agentParam, seconds: z.number().int().positive().optional() },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, seconds }) => ok(bridge.startDance(agent, { seconds })));
+
+    register('stop_wander', {
+        description: 'Stop wander/dance for a bot and stop its current action.',
+        inputSchema: { agent: agentParam },
+        annotations: { openWorldHint: true },
+    }, async ({ agent }) => ok(await bridge.stopWander(agent)));
+
+    register('set_idle_wander', {
+        description: 'Persistently: when idle with no task, wander on its own instead of standing frozen.',
+        inputSchema: { agent: agentParam, on: z.boolean() },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, on }) => {
+        const res = bridge.setIdleWander(agent, on);
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('fight_match', {
+        description: 'Two bots fight for real: approach, both attack(player) in the SAME tick, health+positions sampled over time. Reports both_damaged/concurrent honestly.',
+        inputSchema: { agent_a: z.string().min(1), agent_b: z.string().min(1), timeout_ms: z.number().int().positive().optional() },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async ({ agent_a, agent_b, timeout_ms }) => {
+        const res = await bridge.fightMatch(agent_a, agent_b, { timeout_ms });
+        return res.error ? err(res.error) : ok(res);
+    });
+
+    register('stop_agent', {
+        description: 'Stop ONE bot by name; other bots keep playing.',
+        inputSchema: { agent: agentParam },
+        annotations: { destructiveHint: true },
+    }, async ({ agent }) => {
+        const res = await bridge.stopAgent(agent);
+        return res.error ? err(res.error) : ok(res);
+    });
+
     register('run_command', {
         description: 'Run any bot command by name with structured params (the generic fallback; prefer the per-command tools like stats or collectBlocks when they are listed). '
             + 'Wait for this to return: actions such as collecting or crafting take as long as they take in game.',
@@ -190,6 +450,8 @@ async function main() {
     const bridge = new MindServerBridge({
         mindserverPort: Number(process.env.MINDSERVER_PORT ?? process.env.MINDCRAFT_MINDSERVER_PORT ?? 8080),
         env: process.env,
+        storeDir: process.env.MINDCRAFT_BOT_STORE_DIR
+            ?? path.join(path.dirname(path.resolve(process.argv[1])), 'data', 'bots'),
     });
     const { server } = createServer(bridge);
     const transport = new StdioServerTransport();
