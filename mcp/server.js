@@ -100,7 +100,7 @@ export function createServer(bridge) {
     });
 
     register('bot_status', {
-        description: 'Whether a bot is running: who started it, its in-game status and current action, and whether this server spawned it.',
+        description: 'Whether a bot is running: who started it, its in-game status and current action, whether this server spawned it, and recent_bot_output (what the bot said/printed in game — in-game player chat lands here).',
         inputSchema: {},
         annotations: { readOnlyHint: true, openWorldHint: true },
     }, async () => {
@@ -172,10 +172,11 @@ export function createServer(bridge) {
             agent: agentParam,
             name: z.string().min(1).describe('Command name without "!", e.g. "collectBlocks".'),
             params: z.record(z.string(), z.unknown()).optional().describe('Command params by name, e.g. {"type": "oak_log", "num": 10} for collectBlocks.'),
+            timeout_ms: z.number().int().nonnegative().optional().describe('Max wait in ms (default 55000, under typical MCP host request timeouts; 0 waits indefinitely and the host may time out first). The action keeps running in game after a timeout — follow up with bot_status/get_state.'),
         },
         annotations: { openWorldHint: true },
-    }, async ({ agent, name, params }) => {
-        const res = await bridge.runCommand(agent, name, params ?? {});
+    }, async ({ agent, name, params, timeout_ms }) => {
+        const res = await bridge.runCommand(agent, name, params ?? {}, timeout_ms === undefined ? {} : { timeout_ms });
         return res.error ? err(res.error) : ok({ result: res.result });
     });
 

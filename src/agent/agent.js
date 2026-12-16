@@ -370,7 +370,10 @@ export class Agent {
             this.routeResponse(source, command.error);
             return command.error;
         }
-        this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
+        // MCP callers already receive the result as structured tool output; announcing it in
+        // open game chat only spams the player (e.g. every /fill of a build). Players still get it.
+        if (source !== 'MCP')
+            this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
         // the model does not see a command someone else runs on it. It is told with its next prompt, in the recent
         // behaviors log, or it would not know why it is standing still or has stopped talking
         this.bot.modes.behavior_log += `${source} ran the command ${formatCommand(command)} on you.\n`;
@@ -379,7 +382,7 @@ export class Agent {
             await this.history.add(source, message ?? command.params.prompt);
         }
         const result = await executeCommand(this, command);
-        if (result)
+        if (result && source !== 'MCP')
             this.routeResponse(source, result);
         return result;
     }

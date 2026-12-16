@@ -4,11 +4,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
 import { getCommandSpec, getCommand, buildCommand } from '../../../src/agent/commands/index.js';
 import { useVersion } from '../../../src/utils/mcdata.js';
 import { commandToolSchema, paramToZod, commandsToToolSchemas } from '../../schema.js';
-import { parseLanAddress, resolveStartInput, validateUsername, MindServerBridge } from '../../bridge.js';
+import { parseLanAddress, resolveStartInput, resolveBotNode, validateUsername, MindServerBridge } from '../../bridge.js';
 
 useVersion('1.21.1'); // block and item names are checked against the game data, as in commands.test.js
 
@@ -266,4 +269,40 @@ test('connect asks the MindServer to listen to agents, so state keeps flowing', 
     socket.fire('connect');
     await pending;
     assert.ok(socket.sent.some(s => s.event === 'listen-to-agents'));
+});
+
+// ---- fast start: Node 20 selection and fail-fast on a dead spawn ----
+
+test('resolveBotNode keeps a Node 20 execPath and prefers a Node 20 override over Node 24', () => {
+    assert.equal(resolveBotNode('C:\\node20\\node.exe', 'v20.18.1', {}, () => false), 'C:\\node20\\node.exe');
+    assert.equal(resolveBotNode('C:\\node24\\node.exe', 'v24.14.0', { MINDCRAFT_NODE_EXE: 'C:\\node20\\node.exe' }, () => true), 'C:\\node20\\node.exe');
+    assert.equal(resolveBotNode('C:\\node24\\node.exe', 'v24.14.0', { MINDCRAFT_NODE_EXE: 'C:\\missing\\node.exe' }, () => false), 'C:\\node24\\node.exe');
+});
+
+test('bot-output from in-game chat is captured and surfaced in status', async () => {
+    const { bridge, socket } = fakeBridge();
+    bridge.log = () => {};
+    await bridge._readySocket(10).catch(() => {});
+    socket.fire('bot-output', 'andy', 'Alejo28mil: hola');
+    assert.equal(bridge.status().recent_bot_output.length, 1);
+    assert.equal(bridge.status().recent_bot_output[0].message, 'Alejo28mil: hola');
+});
+
+test('run_command turns a socket timeout ack into a named error, not a hang or a host timeout', async () => {
+    const { bridge, socket } = fakeBridge({ 'run-command': () => new Error('command timed out') });
+    socket.connected = true;
+    const res = await bridge.runCommand('andy', 'collectBlocks', { type: 'oak_log' });
+    assert.match(res.error, /timed out/);
+});
+
+test('_fatalSpawnError fails fast on ECONNREFUSED and names the Node version on ERR_INTERNAL_ASSERTION', () => {
+    const { bridge } = fakeBridge();
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'mindcraft-test-'));
+    const log_path = path.join(dir, 'main.log');
+    bridge.child_info = { log_path };
+    assert.equal(bridge._fatalSpawnError('127.0.0.1', 1024), null);
+    writeFileSync(log_path, 'Error: connect ECONNREFUSED 127.0.0.1:1024\nAgent process exited too quickly and will not be restarted.\n');
+    assert.match(bridge._fatalSpawnError('127.0.0.1', 1024), /could not reach Minecraft at 127\.0\.0\.1:1024/);
+    writeFileSync(log_path, 'Error [ERR_INTERNAL_ASSERTION]: bug in Node.js\n');
+    assert.match(bridge._fatalSpawnError('127.0.0.1', 1024), /built for Node 20/);
 });

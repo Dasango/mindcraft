@@ -7,7 +7,7 @@
 // Existing repo code is only imported, never modified.
 
 import { spawn, execSync } from 'child_process';
-import { openSync, closeSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
+import { existsSync, openSync, closeSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -17,6 +17,29 @@ const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 export const DEFAULT_USERNAME = 'andy';
+
+// MindCraft's native deps (gl/canvas) are built for Node 20 (NODE_MODULE_VERSION 115).
+// Under Node 22/24 they fail to load and Node masks it as ERR_INTERNAL_ASSERTION.
+export const REQUIRED_NODE_MAJOR = 20;
+
+// Long actions block their tool call by design, but with no bound the MCP host's own
+// request timeout (~60s in OpenCode) fires first and the caller sees a bare timeout.
+// 55s returns a named error instead; pass timeout_ms: 0 to wait indefinitely.
+export const DEFAULT_COMMAND_TIMEOUT_MS = 55000;
+
+/** Bot node: current execPath if it is Node 20; else MINDCRAFT_NODE_EXE; else the known portable Node 20.18.1 on Windows; else current (fail-fast names the real cause). */
+export function resolveBotNode(currentExecPath, nodeVersion, env = {}, exists = existsSync) {
+    const major = Number.parseInt(String(nodeVersion).replace(/^v/, ''), 10);
+    if (major === REQUIRED_NODE_MAJOR) return currentExecPath;
+    const candidates = [
+        env.MINDCRAFT_NODE_EXE,
+        process.platform === 'win32' ? path.join(os.homedir(), '.local', 'node-v20.18.1-win-x64', 'node.exe') : undefined,
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+        try { if (exists(candidate)) return candidate; } catch { /* keep looking */ }
+    }
+    return currentExecPath;
+}
 
 const isValidPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
 
@@ -117,6 +140,7 @@ export class MindServerBridge {
         this.socket = null;
         this.agents = [];       // last agents-status broadcast: [{name, in_game, ...}]
         this.states = {};       // last state-update per agent, from listen-to-agents
+        this.bot_output = [];   // ring buffer of 'bot-output' (what the bot said/printed), newest last
         this.child = null;      // the main.js process this bridge spawned, if any
         this.child_info = null; // {log_path, profile_path, dir}
     }
@@ -125,6 +149,13 @@ export class MindServerBridge {
         const socket = this._socket_factory(`http://localhost:${this.mindserver_port}`, { reconnection: false });
         socket.on('agents-status', (agents) => { this.agents = Array.isArray(agents) ? agents : []; });
         socket.on('state-update', (states) => { if (states && typeof states === 'object') this.states = states; });
+        // The MindServer rebroadcasts agent chat/print output as 'bot-output'; without this
+        // listener in-game chat died in the bot log and never reached the MCP host.
+        socket.on('bot-output', (agentName, message) => {
+            this.bot_output.push({ agent: agentName, message: String(message), at: new Date().toISOString() });
+            if (this.bot_output.length > 200) this.bot_output.splice(0, this.bot_output.length - 200);
+            this.log(`[bot-output] ${agentName}: ${message}`);
+        });
         socket.on('connect', () => socket.emit('listen-to-agents'));
         socket.on('disconnect', () => { if (this.socket === socket) this.socket = null; });
         this.socket = socket;
@@ -163,6 +194,7 @@ export class MindServerBridge {
         return new Promise((resolve) => {
             const done = (...cb_args) => {
                 if (cb_args.length > 1) resolve(cb_args[0] ? { error: cb_args[0]?.message ?? String(cb_args[0]) } : cb_args[1]);
+                else if (cb_args[0] instanceof Error) resolve({ error: cb_args[0].message });
                 else resolve(cb_args[0]);
             };
             try {
@@ -202,9 +234,12 @@ export class MindServerBridge {
 
     /** Latest full state of an agent (or the default one), waiting briefly for the stream. */
     async getState(agent_name, wait_ms = 2500) {
-        const name = agent_name ?? this.defaultAgentName();
-        if (!name) return { error: 'No agent is registered with the MindServer. Call start_bot first.' };
+        // Connect first, then resolve the default agent: a fresh MCP instance has no
+        // cached agents yet and must not tell the caller to start_bot over a live bot.
         if (!(await this._ensureConnected(2000))) return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
+        let name = agent_name ?? this.defaultAgentName();
+        if (!name) name = (await this.listAgents()).find(a => a.in_game)?.name ?? null;
+        if (!name) return { error: 'No agent is registered with the MindServer. Call start_bot first.' };
         const deadline = Date.now() + wait_ms;
         while (Date.now() < deadline) {
             const state = this.states[name];
@@ -230,7 +265,7 @@ export class MindServerBridge {
      * so no model and no command string parsing are involved anywhere.
      * Resolves when the command finishes; long actions (collecting, crafting) take a while.
      */
-    async runCommand(agent_name, name, params = {}, { timeout_ms = 0 } = {}) {
+    async runCommand(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS } = {}) {
         const agent = agent_name ?? this.defaultAgentName();
         if (!agent) return { result: null, error: 'No agent to run the command on. Call start_bot first.' };
         if (!(await this._ensureConnected(3000)))
@@ -268,6 +303,7 @@ export class MindServerBridge {
             agents: this.agents,
             default_agent: this.defaultAgentName(),
             child_info: this.child_info,
+            recent_bot_output: this.bot_output.slice(-20),
         };
     }
 
@@ -305,7 +341,8 @@ export class MindServerBridge {
             render_bot_view: false, // headless: no web UI is watching an MCP-spawned bot
         };
         const log_fd = openSync(log_path, 'w');
-        const child = spawn(process.execPath, ['main.js'], {
+        const node_path = resolveBotNode(process.execPath, process.version, this.env);
+        const child = spawn(node_path, ['main.js'], {
             cwd: repo_root,
             env: { ...this.env, SETTINGS_JSON: JSON.stringify(settings) },
             stdio: ['ignore', log_fd, log_fd],
@@ -317,8 +354,8 @@ export class MindServerBridge {
             if (this.child === child) { this.child = null; }
         });
         this.child = child;
-        this.child_info = { log_path, profile_path, dir };
-        this.log(`spawned main.js (pid ${child.pid}) for ${username} at ${host}:${port}, log at ${log_path}`);
+        this.child_info = { log_path, profile_path, dir, node_path };
+        this.log(`spawned main.js (pid ${child.pid}, node ${node_path}) for ${username} at ${host}:${port}, log at ${log_path}`);
         return child;
     }
 
@@ -328,6 +365,26 @@ export class MindServerBridge {
         } catch {
             return '(no log)';
         }
+    }
+
+    /**
+     * Fail-fast: main.js (the MindServer) stays alive even when the agent child died,
+     * so the spawn loop must watch the log, not just child.exitCode — otherwise a wrong
+     * LAN port burns the full 90s spawn timeout and the MCP host times out first (~60s).
+     * Returns a plain-language error string, or null while the bot may still join.
+     */
+    _fatalSpawnError(host, port) {
+        const tail = this._readLogTail(80);
+        if (tail.includes('ERR_INTERNAL_ASSERTION')) {
+            return `The bot crashed loading native modules under ${process.version} (ERR_INTERNAL_ASSERTION). `
+                + `MindCraft's native deps (gl/canvas) are built for Node 20 (ABI 115), not Node ${Number.parseInt(process.version.replace(/^v/, ''), 10)}. `
+                + `Launch the MCP server with Node v20.18.1 (see mcp/README.md) or set MINDCRAFT_NODE_EXE to a Node 20 node.exe.\nLast output:\n${tail}`;
+        }
+        if (tail.includes(`ECONNREFUSED ${host}:${port}`) || tail.includes('Agent process exited too quickly')) {
+            return `The bot could not reach Minecraft at ${host}:${port} (connection refused / agent exited too quickly). `
+                + `Is the world open to LAN at exactly that address? Re-open Esc > Open to LAN, copy the new host:port, and call start_bot again.\nLast output:\n${tail}`;
+        }
+        return null;
     }
 
     /**
@@ -372,6 +429,12 @@ export class MindServerBridge {
         while (Date.now() < deadline) {
             if (child.exitCode !== null)
                 return { status: 'error', error: `The bot process exited before joining (code ${child.exitCode}). Is the Minecraft world open to LAN at ${host}:${port}?\nLast output:\n${this._readLogTail()}` };
+            const fatal = this._fatalSpawnError(host, port);
+            if (fatal) {
+                this._killChildTree(child);
+                if (this.child === child) this.child = null;
+                return { status: 'error', error: fatal };
+            }
             try {
                 await this.connect(2000);
                 if (this._agentInGame(username))
@@ -385,7 +448,7 @@ export class MindServerBridge {
     _killChildTree(child) {
         if (!child || child.exitCode !== null) return;
         if (process.platform === 'win32') {
-            try { execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: 'ignore' }); return; } catch { /* fall through */ }
+            try { execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: 'ignore', windowsHide: true }); return; } catch { /* fall through */ }
         }
         try { child.kill('SIGTERM'); } catch { /* already gone */ }
         setTimeout(() => { try { if (child.exitCode === null) child.kill('SIGKILL'); } catch { /* already gone */ } }, 3000).unref?.();

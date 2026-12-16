@@ -33,7 +33,7 @@ export class AgentProcess {
 
         // what the agent prints goes to this console as before, and is added to bots/<name>/output.log, which is
         // never cut short or written over here: each start and each exit gets a line of its own in it
-        const agentProcess = spawn(process.execPath, args, { stdio: ['inherit', 'pipe', 'pipe'] });
+        const agentProcess = spawn(process.execPath, args, { stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true });
         let output = null;
         try {
             mkdirSync(`./bots/${this.name}`, { recursive: true });
