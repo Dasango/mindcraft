@@ -34,7 +34,7 @@ test player) · `DONE` (David saw it working).
 
 ---
 
-## Step 1 — Baseline & clean startup — `PENDING`
+## Step 1 — Baseline & clean startup — `VERIFIED_LIVE`
 
 Ports, logs, survival + cheats config, spawning `andy` and `beto`.
 
@@ -42,6 +42,21 @@ Live verification:
 - LAN port reachable; MindServer port `8080` free (or reused cleanly); MCP server starts on Node 20.18.1.
 - `andy` and `beto` both join and stay connected (no join/leave loop) for several minutes.
 - Spawn logs read; spam/errors recorded (see T10).
+
+Result (2026-12-16, 18:40–18:43 UTC-5, world on `127.0.0.1:1024`, Java 1.21.4):
+- Port 1024 LISTENING (javaw); 8080 free before start. MCP server ran on Node 20.18.1 (35 tools).
+- `start_bot andy` → spawned `main.js` (MindServer on 8080), andy in game at ~36 s.
+  `start_bot beto` → joined the same MindServer via `create-agent` ~6 s later.
+- Both stayed `in_game` for 2 min of polling; Minecraft log shows clean joins (18:40:50, 18:40:59)
+  and clean leaves only at `stop_bot` (18:43:00). No join/leave loop.
+- Spawn log: only "Error with embedding model, using word-overlap instead" (expected: keyless mock
+  model has no embeddings; harmless). No "The command has no name" in an idle session — the
+  "Unknown or incomplete command" lines in earlier Minecraft logs came from old test scripting.
+- Cheats: bots start with mode `cheat: false` (profile `assistant`). For test setup use
+  `set_mode {mode:"cheat", on:true}` per bot; the world must have cheats allowed. No code change needed.
+- How to reproduce: `scratch/harness.mjs --scenario=baseline` (git-ignored temporary harness, run with
+  Node 20.18.1) or any MCP host calling `start_bot` with `lan_address: "127.0.0.1:<port>"` for
+  `andy` then `beto`.
 
 ## Step 2 — Two-way chat with 2+ bots (T11) — `PENDING`
 
