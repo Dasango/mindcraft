@@ -220,7 +220,8 @@ export function createServer(bridge) {
     });
 
     register('inbox', {
-        description: 'Attributed per-bot inbox: player chat from the game log tail, bot-to-bot messages, bot speech. Noise excluded unless include_noise. Reading marks read.',
+        description: 'Attributed per-bot inbox: player chat from the game log tail, bot-to-bot messages, bot speech. Noise excluded unless include_noise. Reading marks read. '
+            + 'Player chat entries carry channel ("public" | "whisper"), routed_to (whisper: the recipient; public: the bots it names, or every bot in game when it names none), heard_by and addressed. Filtering by agent uses routed_to.',
         inputSchema: { agent: agentParam, unread_only: z.boolean().optional(), include_noise: z.boolean().optional() },
         annotations: { readOnlyHint: true },
     }, async ({ agent, unread_only, include_noise }) => ok(bridge.getInbox(agent, { unread_only, include_noise })));

@@ -169,11 +169,23 @@ export class Agent {
 
 		this.respondFunc = respondFunc;
 
-        this.bot.on('whisper', respondFunc);
+        // (mcp) every incoming player message is printed once, tagged with its channel, BEFORE any gate below:
+        // with two or more agents in game open chat is not answered here, so without this line it never
+        // reached the log and an external brain (mcp/) could not see it. Behavior of the agent is unchanged.
+        const logChatIn = (channel, username, message) => {
+            if (!message || username === this.name || serverProxy.isOtherAgent(username)) return;
+            console.log(this.name, 'chat-in', channel, username, ':', message);
+        };
+
+        this.bot.on('whisper', (username, message) => {
+            logChatIn('whisper', username, message);
+            respondFunc(username, message);
+        });
         
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
             if (translate === 'chat.type.admin') return;
+            logChatIn('public', username, message);
             // open chat is answered only by a bot that is the one agent in the game: with more, every one of them
             // would answer, so they are whispered to. An agent that is not in the game does not count
             if (serverProxy.getNumOtherAgents() > 0) return;

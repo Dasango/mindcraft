@@ -58,7 +58,7 @@ Result (2026-12-16, 18:40–18:43 UTC-5, world on `127.0.0.1:1024`, Java 1.21.4)
   Node 20.18.1) or any MCP host calling `start_bot` with `lan_address: "127.0.0.1:<port>"` for
   `andy` then `beto`.
 
-## Step 2 — Two-way chat with 2+ bots (T11) — `PENDING`
+## Step 2 — Two-way chat with 2+ bots (T11) — `VERIFIED_LIVE`
 
 - **T11** Chat MC ↔ host/bots, global and whisper, with routing.
 
@@ -67,6 +67,34 @@ Live verification (temporary mineflayer test player):
 - b) Public chat naming `andy` → routed to `andy` only.
 - c) `/msg beto …` → only `beto`, never `andy`.
 - d) `/msg andy …` → only `andy`, never `beto`.
+
+Root cause (confirmed live before the fix, 18:47 UTC-5): with 2 bots in game, public chat produced
+**no inbox entry at all**; whispers did. `src/agent/agent.js` drops open chat with
+`if (serverProxy.getNumOtherAgents() > 0) return;` *before* `respondFunc`, the only place that printed
+the message, and the MCP watcher (`bridge._pollSpawnLog`) only sees what agents print. The MindServer
+never receives incoming chat either, so there was nothing to observe from `mcp/` without a 3rd player.
+
+Fix:
+- `src/agent/agent.js` (minimal, behavior unchanged): each agent prints every incoming player message
+  once, tagged with its channel, before any gate: `<bot> chat-in public|whisper <user> : <text>`.
+- `mcp/live.js` `parseChatInLine`; `mcp/bridge.js` `_routeChat`: one inbox entry per message with
+  `channel`, `routed_to`, `heard_by`, `addressed`. Public: first line creates it, the other bots' lines
+  add to `heard_by`; names a bot → routed to it, names none → routed to every bot in game. Whisper →
+  only the recipient. Name match = exact word or edit distance 1 (was 2, which made "best" match "beto").
+- The old "received message from" line now only feeds system / MCP / bot-to-bot entries (no duplicates).
+
+Live result (18:52 UTC-5, temporary mineflayer player `tester_dv` on `127.0.0.1:1024`, andy + beto in game):
+
+| Sent by tester | Inbox entry |
+|---|---|
+| public "hello everyone, step two test one" | channel public, routed_to [andy, beto], heard_by [beto, andy] ✅ |
+| public "andy can you hear me" | routed_to [andy] ✅ |
+| public "beto come look at this" | routed_to [beto] ✅ |
+| public "this is the best day" | routed_to [andy, beto] (no false "beto" match) ✅ |
+| `/msg beto secret for beto only` | channel whisper, routed_to [beto], heard_by [beto] only ✅ |
+| `/msg andy secret for andy only` | channel whisper, routed_to [andy], heard_by [andy] only ✅ |
+
+Not yet seen by David on his screen → not `DONE`.
 
 ## Step 3 — Real order understanding (T20) — `PENDING`
 
@@ -131,5 +159,9 @@ If it fails: honest write-up here, nothing marked done.
 
 ## src/ changes (and why)
 
+- Step 2: `src/agent/agent.js` — `logChatIn`: prints `<bot> chat-in <public|whisper> <user> : <text>` for
+  every incoming player message before the multi-agent gate. Needed because the gate drops open chat
+  before anything is printed or emitted, so `mcp/` cannot see it (the only alternative was a 3rd player
+  in the world). The agent's own answering behavior is unchanged.
 - From earlier work (pre-roadmap): `src/agent/agent.js` — MCP-issued commands do not announce
   themselves / echo results in game chat. `src/process/agent_process.js` — `windowsHide: true`.

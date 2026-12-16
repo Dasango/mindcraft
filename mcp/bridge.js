@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
 import {
-    parseChatLogLine, isNoiseText, decodeDisconnectReason, healthTransition,
+    parseChatLogLine, parseChatInLine, isNoiseText, decodeDisconnectReason, healthTransition,
     parseIntent, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
     scanBandHeight, wanderTarget, fleeTarget,
 } from './live.js';
@@ -40,7 +40,8 @@ function lev(a, b) {
 function nameFuzzyMatch(text, name) {
     const words = String(text ?? '').toLowerCase().split(/[^a-z0-9_]+/i).filter(Boolean);
     const n = String(name).toLowerCase();
-    return words.some(w => w === n || (w.length >= 4 && lev(w, n) <= 2));
+    // edit distance 1 only: 2 made "best" match "beto"
+    return words.some(w => w === n || (w.length >= 4 && n.length >= 4 && lev(w, n) <= 1));
 }
 
 function findBadParam(value, path = '') {
@@ -193,6 +194,7 @@ export class MindServerBridge {
         this._external_log_path = options.logPath ?? null;
         this._spawned_username = null;
         this._chat_last = {};
+        this._public_recent = new Map(); // "public|from|text" -> {t, item}: one inbox entry per public message
         this._chat_busy = new Set();
         this._wander_stop = new Set();
         this._idle_timer = null;
@@ -434,15 +436,25 @@ export class MindServerBridge {
             text = complete;
         } catch { return 0; }
         let found = 0;
-        for (const line of text.split('\n')) {
+        const agent_names = new Set([...this.agents.map(a => a.name), this._spawned_username].filter(Boolean));
+        for (const raw of text.split('\n')) {
+            const line = raw.replace(/\r$/, '');
+            const heard = parseChatInLine(line);
+            if (heard) {
+                if (this._routeChat(heard)) found++;
+                continue;
+            }
             const chat = parseChatLogLine(line);
             if (chat) {
+                // Player chat comes from the "chat-in" lines above (channel-tagged, printed even with 2+ bots).
+                // This older line is kept only for what is not player chat: system, MCP and bot-to-bot text.
+                const non_player = ['system', 'MCP'].includes(chat.from) || agent_names.has(chat.from);
+                if (!non_player) continue;
                 const key = `${chat.agent}|${chat.from}|${chat.text}`;
                 if (Date.now() - (this._chat_last[key] ?? 0) < 4000) continue;
                 this._chat_last[key] = Date.now();
-                const item = this._pushInbox({ agent: chat.agent, from: chat.from, text: chat.text, kind: isNoiseText(chat.text, chat.from) ? 'noise' : 'player_chat' });
+                this._pushInbox({ agent: chat.agent, from: chat.from, text: chat.text, channel: chat.from === 'system' ? 'system' : chat.from === 'MCP' ? 'mcp' : 'bot', routed_to: [chat.agent], kind: isNoiseText(chat.text, chat.from) ? 'noise' : 'message' });
                 found++;
-                this._maybeReactToChat(item);
             } else if (/\[LoginGuard\]|Disconnected:/.test(line)) {
                 this._pushEvent('bot_disconnected', this._spawned_username ?? this.defaultAgentName(), { detail: decodeDisconnectReason(line.replace(/.*\[LoginGuard\]\s*/, '').trim()) });
             }
@@ -456,6 +468,39 @@ export class MindServerBridge {
      * like nothing happened. When a HUMAN player damages a bot, make it visibly move AWAY
      * from the attacker (flee direction), debounced. Bot-vs-bot damage does not trigger it.
      */
+    /**
+     * One player message -> one inbox entry with explicit routing.
+     *  - whisper: only the whispered bot (the only process that logs it).
+     *  - public:  every bot logs it; the first line creates the entry, later ones add to heard_by.
+     *             Names one or more bots -> routed_to those bots; names none -> routed_to every bot in game.
+     */
+    _routeChat({ agent, channel, from, text }) {
+        const now = Date.now();
+        const kind = isNoiseText(text, from) ? 'noise' : 'player_chat';
+        if (channel === 'public') {
+            const key = `public|${from}|${text}`;
+            const prev = this._public_recent.get(key);
+            if (prev && now - prev.t < 4000) {
+                if (!prev.item.heard_by.includes(agent)) prev.item.heard_by.push(agent);
+                return false;
+            }
+            const in_game = this.agents.filter(a => a.in_game).map(a => a.name);
+            const named = in_game.filter(n => nameFuzzyMatch(text, n));
+            const routed_to = named.length ? named : (in_game.length ? in_game : [agent]);
+            const item = this._pushInbox({ agent: routed_to.length === 1 ? routed_to[0] : null, from, text, channel, routed_to, heard_by: [agent], addressed: named.length > 0, kind });
+            this._public_recent.set(key, { t: now, item });
+            for (const [k, v] of this._public_recent) if (now - v.t > 10000) this._public_recent.delete(k);
+            this._maybeReactToChat(item);
+            return true;
+        }
+        const key = `whisper|${agent}|${from}|${text}`;
+        if (now - (this._chat_last[key] ?? 0) < 4000) return false;
+        this._chat_last[key] = now;
+        const item = this._pushInbox({ agent, from, text, channel: 'whisper', routed_to: [agent], heard_by: [agent], addressed: true, kind });
+        this._maybeReactToChat(item);
+        return true;
+    }
+
     _maybeReactToDamage(name, detail) {
         if (!this.chat_watch) return;
         const botNames = new Set(this.agents.filter(a => a.in_game).map(a => a.name));
@@ -479,17 +524,14 @@ export class MindServerBridge {
         if (['MCP', 'system'].includes(entry.from)) return;
         const in_game = this.agents.filter(a => a.in_game).map(a => a.name);
         if (in_game.includes(entry.from)) return;
-        // Routing (global vs addressed): if the text NAMES exactly one bot (exact or fuzzy,
-        // e.g. a typo'd name), only that bot reacts — even if this log entry came from another
-        // bot's process (global chat). If it names several or none, the entry's own bot acts
-        // (global unnamed -> both bots have an entry -> both react; whisper -> only the target logs it).
-        const named = in_game.filter(n => nameFuzzyMatch(entry.text, n));
-        const bot = named.length === 1 ? named[0] : (in_game.includes(entry.agent) ? entry.agent : (in_game[0] ?? entry.agent ?? this._spawned_username));
-        if (!bot || this._chat_busy.has(bot)) return;
-        this._chat_busy.add(bot);
-        void this._executeIntent(bot, entry)
-            .catch(e => this._pushEvent('chat_reaction', bot, { text: entry.text, error: e?.message ?? String(e) }))
-            .finally(() => this._chat_busy.delete(bot));
+        // Routing was decided once in _routeChat (whisper -> recipient; public -> named bots or all).
+        for (const bot of (entry.routed_to ?? [entry.agent]).filter(b => in_game.includes(b))) {
+            if (this._chat_busy.has(bot)) continue;
+            this._chat_busy.add(bot);
+            void this._executeIntent(bot, entry)
+                .catch(e => this._pushEvent('chat_reaction', bot, { text: entry.text, error: e?.message ?? String(e) }))
+                .finally(() => this._chat_busy.delete(bot));
+        }
     }
 
     /** Execute every intent found in one chat message, in order (come -> fight -> dance...). */
@@ -530,7 +572,7 @@ export class MindServerBridge {
     getInbox(agent_name, { unread_only = false, include_noise = false } = {}) {
         this._pollSpawnLog();
         const items = this.inbox.filter(i =>
-            (!agent_name || i.agent === agent_name || (i.to && i.to === agent_name))
+            (!agent_name || i.agent === agent_name || (i.to && i.to === agent_name) || (i.routed_to ?? []).includes(agent_name))
             && (include_noise || i.kind !== 'noise')
             && (!unread_only || !i.read));
         for (const i of items) i.read = true;

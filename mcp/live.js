@@ -13,6 +13,15 @@ const isCanopy = (n) => CANOPY.has(n) || n.endsWith('_leaves') || n.endsWith('_f
 // Only the first form creates an inbox entry. The second form attributed to the wrong bot
 // was the live bug ("msg a beto y fueron los dos"). Whisper and public chat use the same
 // line; if both bots log it, it reached both (public or whispered to both).
+// Since the step-2 fix in src/agent/agent.js every agent prints each incoming player message once,
+// tagged with its channel, before any gate (open chat used to be dropped unlogged with 2+ bots):
+//   "<bot> chat-in public <user> : <text>"   or   "<bot> chat-in whisper <user> : <text>"
+export function parseChatInLine(line) {
+    const m = /^(\S+) chat-in (public|whisper) (\S+) : (.*)$/.exec(String(line ?? '').replace(/\r$/, ''));
+    if (!m) return null;
+    return { agent: m[1], channel: m[2], from: m[3], text: m[4] };
+}
+
 export function parseChatLogLine(line) {
     const m = /^(\S+) received message from (\S+) : (.*)$/.exec(String(line ?? ''));
     if (!m || m[1] === 'received') return null;
