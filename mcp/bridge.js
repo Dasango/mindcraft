@@ -887,40 +887,24 @@ export class MindServerBridge {
         const agent = agent_name ?? this.defaultAgentName();
         this._wander_stop?.delete(agent);
         return this._customJob(agent, 'wander', { radius, seconds }, async () => {
-            const deadline = Date.now() + seconds * 1000;
-            let hops = 0;
+            // (Step 7, T08) one bot-side !wander action: real strolls + pauses to look around, interruptible by !stop
             const first = await this.getState(agent, 2500);
             const start = first?.gameplay?.position ?? null;
-            while (Date.now() < deadline && !this._wander_stop?.has(agent)) {
-                const state = await this.getState(agent, 1500);
-                if (state?.error || !state?.gameplay) break;
-                if (state.action?.kind === 'acting') { await sleep(600); continue; }
-                const target = wanderTarget(state.gameplay.position, radius);
-                const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 1 }, { timeout_ms: 12000 });
-                if (!res.error) hops++;
-            }
+            const r = Math.min(Math.max(Math.round(radius), 3), 32), s = Math.min(Math.max(Math.round(seconds), 5), 600);
+            const res = await this.runCommand(agent, 'wander', { seconds: s, radius: r }, { timeout_ms: (s + 20) * 1000 });
             const end = (await this.getState(agent, 1500))?.gameplay?.position ?? null;
-            return { hops, start, end, stopped: this._wander_stop?.has(agent) ?? false };
+            return { start, end, result: res.result, error: res.error, stopped: this._wander_stop?.has(agent) ?? false };
         });
     }
 
-    startDance(agent_name, { seconds = 20 } = {}) {
+    startDance(agent_name, { seconds = 20, style = 'mix' } = {}) {
         const agent = agent_name ?? this.defaultAgentName();
         this._wander_stop?.delete(agent);
-        return this._customJob(agent, 'dance', { seconds }, async () => {
-            // Sneak (shift) has no bot command; dance = hops + arm swings is the ceiling.
-            const deadline = Date.now() + seconds * 1000;
-            let moves = 0;
-            while (Date.now() < deadline && !this._wander_stop?.has(agent)) {
-                const state = await this.getState(agent, 1200);
-                if (state?.error) break;
-                if (state.action?.kind === 'acting') { await sleep(500); continue; }
-                const t = wanderTarget(state.gameplay.position, 1);
-                const hop = await this.runCommand(agent, 'goTo', { target: { block_loc: [t.x, t.y, t.z] }, closeness: 0 }, { timeout_ms: 6000 });
-                await this.runCommand(agent, 'useOn', { tool_name: 'hand' }, { timeout_ms: 4000 }).catch(() => {});
-                if (!hop.error) moves++;
-            }
-            return { moves, honest_limit: 'no sneak/shift command exists; dance = hops + arm swings only' };
+        return this._customJob(agent, 'dance', { seconds, style }, async () => {
+            // (Step 7, T08) bot-side !dance: sneak toggling ("shifteo"), jumps, spins, side steps
+            const s = Math.min(Math.max(Math.round(seconds), 2), 120);
+            const res = await this.runCommand(agent, 'dance', { seconds: s, style }, { timeout_ms: (s + 15) * 1000 });
+            return { result: res.result, error: res.error, stopped: this._wander_stop?.has(agent) ?? false };
         });
     }
 

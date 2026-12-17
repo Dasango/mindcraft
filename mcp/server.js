@@ -407,16 +407,16 @@ export function createServer(bridge, { brain = null } = {}) {
     });
 
     register('wander', {
-        description: 'Autonomous wander job: random hops in a radius, pausing while the bot has a real task.',
+        description: 'Wander job (bot command !wander): casual walking to pass the time — strolls, circles and curves, look-arounds, an occasional jump or crouch; stays in the radius and never breaks or places blocks.',
         inputSchema: { agent: agentParam, radius: z.number().int().positive().optional(), seconds: z.number().int().positive().optional() },
         annotations: { openWorldHint: true },
     }, async ({ agent, radius, seconds }) => ok(bridge.startWander(agent, { radius, seconds })));
 
     register('dance', {
-        description: 'Dance job: hops + arm swings. HONEST LIMIT: sneak/shift has no bot command, so a true sneak-dance is impossible from here.',
-        inputSchema: { agent: agentParam, seconds: z.number().int().positive().optional() },
+        description: 'Dance job (bot command !dance): what a player does to dance: crouch spam ("shifting") + clicks at the air, hops around, spins, facing the nearest player. style: mix (default) | shift (perreo) | jump | spin.',
+        inputSchema: { agent: agentParam, seconds: z.number().int().positive().optional(), style: z.enum(['mix', 'shift', 'jump', 'spin']).optional() },
         annotations: { openWorldHint: true },
-    }, async ({ agent, seconds }) => ok(bridge.startDance(agent, { seconds })));
+    }, async ({ agent, seconds, style }) => ok(bridge.startDance(agent, { seconds, style })));
 
     register('stop_wander', {
         description: 'Stop wander/dance for a bot and stop its current action.',

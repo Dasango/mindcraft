@@ -21,7 +21,7 @@ export const DEFAULT_PLANNER_MODEL = 'google/gemini-3.1-flash-lite';
 
 // Commands the brain is not offered (code writing, process control, self-prompting, bot-to-bot plumbing).
 const HIDDEN = new Set(['newAction', 'restart', 'clearChat', 'stfu', 'setMode', 'goal', 'endGoal', 'messageBot',
-    'setTimer', 'showVillagerTrades', 'tradeWithVillager', 'modes', 'getCraftingPlan', 'describeBlocks', 'blockAt', 'scanBlocks']);
+    'setTimer', 'glance', 'showVillagerTrades', 'tradeWithVillager', 'modes', 'getCraftingPlan', 'describeBlocks', 'blockAt', 'scanBlocks']);
 
 export function loadApiKey(repo_root, env = process.env) {
     if (env.MINDCRAFT_BRAIN_API_KEY) return env.MINDCRAFT_BRAIN_API_KEY;
@@ -95,6 +95,7 @@ const REFLEX_RULES = [
     'The new message may be a GAME EVENT instead of chat (you were hit, you died). Your body already reacted by reflex (knocked back, jumped away from the attacker). React like a player would: a short in-character line (after a death, complain about being killed), and an action only if it makes sense (run further, go back to the player, fight back when a fight is on); "say" may be "" and action null. While you are doing an attack, keep fighting: action null. Do not start attacking a player who hit you unless they asked for a fight or you were told to fight them.',
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
     'Never attack a player unless asked (being asked for a fight, "pégame", "attack me" counts). Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
+    'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
@@ -210,6 +211,15 @@ export class Brain {
         return this.bridge.runCommand(name, 'say', { message: msg.slice(0, 250) }, { timeout_ms: 5000 }).catch(() => {});
     }
 
+    /** T09: instant head turn to a real player (not an action, does not interrupt anything). */
+    _glance(name, who) {
+        if (!who || who === name || who === 'game') return null;
+        const st = this.bridge.states?.[name];
+        const near = [...(st?.nearby?.humanPlayers ?? []), ...(st?.nearby?.botPlayers ?? [])];
+        if (st && !near.includes(who)) return null;
+        return this.bridge.runCommand(name, 'glance', { player_name: who }, { timeout_ms: 3000 }).catch(() => {});
+    }
+
     _fire(name, action, timeout_ms = 120000) {
         const b = this._bot(name);
         const t = Date.now();
@@ -319,6 +329,7 @@ export class Brain {
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
         const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
+        this._glance(name, entry.from);   // T09: turn to whoever spoke/hit at once, while the model thinks
         let reflex;
         try {
             reflex = await this._callModel(this.reflex_model, REFLEX_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, 'New message (' + heard + ')\nReply in the language of exactly this text: "' + (is_event ? (this._last_player_text || 'hola') : entry.text) + '"'), { timeout_ms: 6000, max_tokens: 160 });
