@@ -7,7 +7,7 @@
 // Existing repo code is only imported, never modified.
 
 import { spawn, execSync } from 'child_process';
-import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
+import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -276,7 +276,7 @@ export class MindServerBridge {
                 reject(err instanceof Error ? err : new Error(String(err)));
             };
             const timer = setTimeout(() => fail(new Error(`MindServer on port ${this.mindserver_port} did not answer within ${timeout_ms}ms`)), timeout_ms);
-            socket.on('connect', () => { clearTimeout(timer); resolve(); });
+            socket.on('connect', () => { clearTimeout(timer); try { this.attachRunningLog(); } catch { /* chat tail is best effort */ } resolve(); });
             socket.on('connect_error', (err) => { if (!socket.connected) fail(err); });
         });
         return socket;
@@ -424,6 +424,32 @@ export class MindServerBridge {
         if (!p || Date.now() - p.at > 15000) return null;
         this._pending_disconnect = null;
         return p;
+    }
+
+    // (T19) A second MCP instance (another host, or this one restarted) has not spawned main.js, so it does not
+    // know which log file to tail for chat / game events. The instance that spawns writes it next to the store.
+    _runningInfoPath() { return this.store?.dir ? path.join(path.dirname(this.store.dir), 'running.json') : null; }
+    _writeRunningInfo(info) {
+        const file = this._runningInfoPath();
+        if (!file) return;
+        try { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(info, null, 2)); }
+        catch (e) { this.log('could not write running.json:', e?.message ?? e); }
+    }
+    /** Attaches the chat/event tail to the log of a bot process another MCP instance started. New lines only. */
+    attachRunningLog() {
+        if (this.child_info?.log_path || this._external_log_path) return { attached: false, reason: 'already tailing a log' };
+        const file = this._runningInfoPath();
+        if (!file || !existsSync(file)) return { attached: false, reason: 'no running.json' };
+        let info;
+        try { info = JSON.parse(readFileSync(file, 'utf8')); } catch { return { attached: false, reason: 'unreadable running.json' }; }
+        if (Number(info?.mindserver_port) !== Number(this.mindserver_port)) return { attached: false, reason: 'running.json is for another MindServer port' };
+        if (!info.log_path || !existsSync(info.log_path)) return { attached: false, reason: 'its log file is gone' };
+        this._external_log_path = info.log_path;
+        try { this._log_offset = statSync(info.log_path).size; } catch { this._log_offset = 0; } // no replay of old chat
+        if (!this._spawned_username && info.username) this._spawned_username = info.username;
+        this._ensureLogTimer();
+        this.log('attached to running bots: tailing', info.log_path);
+        return { attached: true, log_path: info.log_path };
     }
 
     _pushInbox(entry) {
@@ -1175,6 +1201,7 @@ export class MindServerBridge {
         this._spawned_username = username;
         this._log_offset = 0;
         this._ensureLogTimer();
+        this._writeRunningInfo({ mindserver_port: this.mindserver_port, log_path, main_pid: child.pid, mcp_pid: process.pid, username, at: new Date().toISOString() });
         this.log(`spawned main.js (pid ${child.pid}, node ${node_path}) for ${username} at ${host}:${port}, log at ${log_path}`);
         return child;
     }

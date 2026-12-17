@@ -11,7 +11,7 @@
 // Model: any OpenAI-compatible chat endpoint; default OpenRouter + a Flash-Lite class model.
 // The API key is read from env or keys.json and never logged.
 
-import { readFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 
 export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
@@ -125,17 +125,28 @@ export class Brain {
         this.cost = { calls: 0, usd: 0, prompt_tokens: 0, completion_tokens: 0 };
         this._spec = null;
         this._no_reasoning_flag = new Set();
-        this._onChat = (entry) => { if (this.enabled) this.onPlayerChat(entry).catch(e => this.log('chat error', e?.message ?? e)); };
+        this.lease_file = options.leaseFile ?? null; // (T19) one brain answers, however many MCP instances are attached
+        this._onChat = (entry) => { if (this.enabled && this.holdsLease()) this.onPlayerChat(entry).catch(e => this.log('chat error', e?.message ?? e)); };
         bridge.chat_listeners.push(this._onChat);
         this.world_events = [];  // recent game events of every bot: {t, agent, text}
         this._event_last = {};
         this._last_player_text = '';
-        this._onEvent = (ev) => { try { this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
+        this._onEvent = (ev) => { try { if (this.holdsLease()) this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
         bridge.event_listeners?.push(this._onEvent);
+    }
+
+    /** (T19) True if this process is the one brain that reacts. A lease file with a heartbeat; stale after 10 s. */
+    holdsLease(now = Date.now()) {
+        if (!this.lease_file) return true;
+        const r = takeLease(this.lease_file, process.pid, now, this.lease_stale_ms ?? 10000);
+        if (r.held !== this._lease_held) { this._lease_held = r.held; this.log(r.held ? 'brain lease taken: this instance answers chat' : 'brain lease held by pid ' + r.holder + ': this instance only observes'); }
+        if (r.held && !this._lease_timer) { this._lease_timer = setInterval(() => { try { takeLease(this.lease_file, process.pid, Date.now(), this.lease_stale_ms ?? 10000); } catch { /* ignore */ } }, 3000); this._lease_timer.unref?.(); }
+        return r.held;
     }
 
     status() {
         return {
+            lease: this.lease_file ? { file: this.lease_file, held_by_me: !!this._lease_held } : null,
             enabled: this.enabled, has_api_key: !!this.api_key, endpoint: this.endpoint,
             reflex_model: this.reflex_model, planner_model: this.planner_model, cost: this.cost,
             bots: Object.fromEntries(Object.entries(this.bots).map(([n, b]) => [n, { plan: b.plan, recent: b.history.slice(-6) }])),
@@ -466,10 +477,20 @@ export function deltaLine(delta) {
 }
 
 /** Build the brain from env: on when a key is reachable, unless MINDCRAFT_BRAIN=0. */
+// (T19) Takes or renews the lease for pid unless another pid renewed it within stale_ms.
+export function takeLease(file, pid, now = Date.now(), stale_ms = 10000) {
+    let cur = null;
+    try { cur = JSON.parse(readFileSync(file, 'utf8')); } catch { cur = null; }
+    if (cur && cur.pid !== pid && now - Number(cur.at) < stale_ms) return { held: false, holder: cur.pid };
+    try { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ pid, at: now })); } catch { return { held: true, holder: pid, unwritable: true }; }
+    return { held: true, holder: pid };
+}
+
 export function brainFromEnv(bridge, repo_root, env = process.env, log) {
     const apiKey = loadApiKey(repo_root, env);
     return new Brain(bridge, {
         apiKey, log,
+        leaseFile: env.MINDCRAFT_BRAIN_LEASE === '0' ? null : path.join(repo_root, 'mcp', 'data', 'brain-lease.json'),
         enabled: env.MINDCRAFT_BRAIN !== '0',
         endpoint: env.MINDCRAFT_BRAIN_ENDPOINT || DEFAULT_ENDPOINT,
         reflexModel: env.MINDCRAFT_BRAIN_MODEL || DEFAULT_REFLEX_MODEL,
