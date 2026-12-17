@@ -336,18 +336,18 @@ Swarm worker, branch `swarm/polish` (2026-12-16, 20:32–21:15 UTC-5). Unit-test
 
 Still open in Step 9:
 Each verified live on its own:
-- **T01** Vision/surface awareness actually used for acting.
+- **T01** Vision/surface awareness actually used for acting. — `IMPLEMENTED, awaiting David's in-game test` (3e969e4): every model call gets "Around you: standing on X, feet in Y, head in Z, above you: W / open sky" from the bot state, plus a rule to act on it (get out of water/lava first, goToSurface when roofed and asked to go out, never dig straight down). Gap: no picture/vision model; only the blocks at the bot and the column above it.
 - **T02** `fillBlocks` must not disconnect the bot.
 - **T03** Readable disconnect reasons; no lost actions.
 - **T04** Death notification to the host → done as part of Step 5 (T22).
-- **T05** Long actions do not block the host (async jobs).
-- **T06** Multi-bot start and real coordination.
+- **T05** Long actions do not block the host (async jobs). — `IMPLEMENTED, awaiting David's in-game test` (no new code): the host already has start-without-waiting commands with `job_id` + `job_status` and `run_parallel`; the brain fires actions without awaiting them, so a long job (building, collecting) never stops it from reading the next chat line, and a newer order cancels it. Check: order a house, then talk to the bot while it gathers.
+- **T06** Multi-bot start and real coordination. — `IMPLEMENTED, awaiting David's in-game test` (efb37e9): start = `start_bot` per name on the same MindServer (the test holder starts andy+beto). Coordination: each bot's model sees "Other bots now: <bot> doing <action> (plan: ...), last said ..." and a rule to split multi-bot orders, not duplicate them, and to ask another bot by name. Gap: no central planner; splitting depends on the model.
 - **T10** No junk in game chat ("The command has no name", echoes).
-- **T12** Bots talking to each other + attribution of who hit/said what.
+- **T12** Bots talking to each other + attribution of who hit/said what. — `IMPLEMENTED, awaiting David's in-game test` (efb37e9): when a bot names another bot in what it says, that bot hears it as bot chat and answers/acts through its own brain; at most 2 hops and one hop per pair every 4 s (no endless bot chatter); a bot line does not cancel the listener's current order unless it decides to act. Hit attribution is Step 5 (T22); per-player attribution stays T23. Unit tests: `mcp/tests/unit/bot_talk.test.js`.
 - **T13** Per-bot persistence across sessions/days.
 - **T14** Defend the player; PvP with best weapon.
 - **T15** Smarter survival (flee, eat, avoid lava).
-- **T16** Water-drop (MLG) — not implemented at all yet.
+- **T16** Water-drop (MLG) — not implemented at all yet. Not reached on 2026-12-16 (needs a src skill: equip a water bucket and place it under the bot in the last ticks of a fall, then pick the water back up).
 - **T17** Follows counts/instructions exactly (verified inventory deltas).
 - **T19** A second MCP instance attaches to a running bot.
 - **T23** (new, David 2026-12-16, refine at the end) **Per-bot / per-player awareness of who an action or
