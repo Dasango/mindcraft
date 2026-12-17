@@ -87,6 +87,7 @@ const REFLEX_RULES = [
     'If it is chit-chat or a question, answer it; "action" may be null. If the player says stop/wait/be quiet (any language), action = stop and plan = false.',
     'The new message may be a GAME EVENT instead of chat (you were hit, you died). React like a player would: a short in-character line, and an action only if it makes sense (step back, go back to the player); "say" may be "" and action null. Do not attack a player who hit you unless they asked for a fight.',
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
+    'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
     'Never attack a player unless explicitly asked. Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
@@ -102,6 +103,7 @@ const PLANNER_RULES = [
     'Each step: {"action": {"name": string, "params": object}, "say": optional short line in the language of the order when useful, "max_seconds": how long to let it run before moving on (needed for follow/stay/long jobs)}.',
     'Set "continue": true if, after these steps, you must look at the new state and plan more (long jobs like building a house); false if the order is then done.',
     'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
+    'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
     'Counts are exact: if the order names a number ("bring 2 logs", "collect 5", "dame 3"), the order is done only when "Inventory change since the order" shows exactly that (or the items were given exactly). Until then set "continue": true and fix it; never say it is done before. Give exactly the asked amount, not more.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
@@ -204,7 +206,7 @@ export class Brain {
         const inv = Object.entries(st.inventory?.counts ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ' x' + v).join(', ') || 'empty';
         const b = this._bot(name);
         return [
-            'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + ', doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
+            'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + '/20, food ' + (g.hunger ?? g.food ?? '?') + '/20, doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             'Inventory: ' + inv + '.',
             b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
@@ -258,7 +260,27 @@ export class Brain {
             })
             .catch(e => ({ error: e?.message ?? String(e) }));
         b.current = p;
+        this._survival(name, true);
+        p.then(() => { if (b.current === p) this._survival(name, false); });
         return p;
+    }
+
+    // (T15) Flee-from-mobs (cowardice) only while the bot has nothing to do: an order is never pulled away by it.
+    // self_preservation (lava, fire, drowning, low health), self_defense and auto-eat stay as they are.
+    _survival(name, busy) {
+        const b = this._bot(name);
+        clearTimeout(b.idle_timer);
+        if (busy) {
+            if (b.coward) { b.coward = false; this.bridge.setMode?.(name, 'cowardice', false)?.catch?.(() => {}); }
+            return;
+        }
+        b.idle_timer = setTimeout(() => {
+            if (b.coward || this.survival_idle === false) return;
+            if (b.plan) { this._survival(name, false); return; } // still planning: look again later
+            b.coward = true;
+            this.bridge.setMode?.(name, 'cowardice', true)?.catch?.(() => {});
+        }, this.idle_flee_ms ?? 15000);
+        b.idle_timer.unref?.();
     }
 
     /** One player message (already routed by the bridge): every routed bot thinks for itself, in parallel. */
