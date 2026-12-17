@@ -30,7 +30,7 @@ test player) · `DONE` (David saw it working).
 - Fights last 30 s+ and are real fights. Knockback is measured by hitting a bot with a mineflayer
   client and measuring how far its body moved.
 - Building means bots placing blocks like players, not an instant `/fill`.
-- Final check is an independent mineflayer evaluator, ~15 real minutes, that never reads the code.
+- Verify step by step, in game, with David. (2026-12-16 21:17: David removed the final 15-minute evaluation; it is no longer needed.)
 
 ---
 
@@ -357,18 +357,71 @@ Each verified live on its own:
   player is talking to which bot). Overlaps with T22 (events reach the brain) but is about *attributing*
   events and messages per bot and per player in each bot's context. Low priority: basics first.
 
-## Step 10 — Final 15-minute independent live evaluation — `PENDING`
+## Step 10 — Thinking, memory and ambiguous tasks (David's in-game test, 2026-12-16 21:00–21:17) — `PENDING`
 
-A fresh mineflayer evaluator (not the bridge, does not read the code) joins, talks to the bots
-by public chat and whisper, orders the wooden house, measures knockback, watches a 30 s+ fight
-and grades every item above as a player would. Under ~15 minutes means something is faked.
-If it fails: honest write-up here, nothing marked done.
+David tested the united `develop` build with andy and beto. Dance and wander themselves are fine
+("el baile y eso, ya está bien", "el wander en sí sí está bien"). What fails is thinking: multi-step
+orders, ambiguous goals, seeing what is around, and coordination. Nothing here is fixed yet.
+Recorded only, to fix later, one item at a time, verified by David in game.
+
+- **T24 Remember the whole order across several actions.** `vengan acá a bailar`: andy started dancing where it
+  stood and never came (reflex chose `dance` with `plan:false`, so the `come` part was dropped); beto went first.
+  When an order has two or more parts, the bot must keep all of them until each is done, in a sensible order.
+- **T25 A thinking module for ambiguous, creative decisions.** Minecraft is ambiguous: a goal like `traigan
+  materiales para hacer una casa` can be done many ways, and every world and situation is different. Bots should
+  weigh several possible actions at once, given the surroundings, instead of following one fixed recipe.
+  Observed: they collected some wood and then stopped and stood still, forgetting the task; told only to bring
+  materials, beto decided on its own to build a house, and kept building one without being asked; andy stood
+  still for no clear reason. Long-context agent frameworks already deal with this kind of planning; look at how
+  before designing it. The bot must never be left idle with an unfinished goal.
+- **T26 Use what is already there (nearby items and materials).** David had left a pile of dark oak wood right in
+  front of them; they went off for oak wood instead and did not see it. He put wood down and they went elsewhere.
+  Before gathering, check inventory and nearby dropped items / placed blocks / chests, and use any wood type that
+  works. Extends T07a (brain sees nearby items) and T01 (vision).
+- **T27 Use the right tool.** A bot chopped wood with a stick instead of an axe. Equip the best tool for the job
+  (axe for logs, pickaxe for stone); craft one if it has the materials and it is worth it.
+- **T28 Ask or look instead of assuming, and talk less.** Told to bring materials to help him, beto said `ahora que
+  tengo los materiales, continuaré con la construcción de la casa` and built its own house. It should have asked
+  where the house is, or come to David and seen what he was building: he was building with wool and wanted them
+  to take the wool out and put in the materials they gathered. Bots talk too much and narrate nonsense
+  (`voy al colector que entre dos troncos`); a short line like `voy a traer materiales` is enough.
+- **T29 Notice items the player gives.** David gave beto the wood it had asked for, and beto stood still: nothing
+  told the brain it had received items. Same gap as hits before T22. Inventory pickups (items thrown or handed
+  over by a player) must reach the brain as events, so it continues the task. Related to T07b.
+- **T30 Never stand idle: wander by default.** A bot with nothing to do should wander like a real player who just
+  joined, not freeze. Seen: andy idle, beto idle while waiting for wood andy went to get, beto idle after being
+  given wood. Wander itself is fine.
+- **T31 Wander radius error.** In game: `radius of wander must be in 3 to 32, but was given 50`. The planner asked
+  for `wander` radius 50 (21:09:35) and 30 is also over the max. Clamp the radius (and any other bounded
+  parameter) before calling, and tell the model the limits.
+- **T32 Crafting errors and losing the plan.** In game: `Invalid item type blanks` (probably `planks`) and
+  `craftRecipe` `num` `must be in 1 to 9007199254740991, but was given 0`. Builder logs show
+  `craft oak_planks x0` when it had no logs. Afterwards beto lost track of what it wanted: it made about seven
+  doors and a pile of planks that were not part of the house. Do not craft with count 0 or an invalid item name,
+  and do not craft extras (doors, furnace) that the task does not need.
+- **T33 Real coordination between bots on a shared task.** Told to make a house and help him, they did not
+  coordinate. Beto ran out of wood and stood still while andy went to get more. Andy came back, did not notice
+  the house beto had built, and built a different house somewhere else. Bots should share one goal and one site,
+  see what the other already built, and split the work. Except when the situation calls for separate work:
+  not every case is the same. Builds on T06.
+- **T34 Long-term memory and personality, cheap in tokens.** Persistent memory is still weak (T13 keeps only the
+  last 10 lines and last goal). It should let bots keep goals, places, what was built, and preferences over time
+  (for example a bot that likes building). Personality must not be re-sent in full on every decision: keep the
+  per-decision context small so it costs almost nothing.
+- **T23 (add to the end, as already noted)** Global chat: sometimes both bots answer when it is obvious who David
+  is talking to (e.g. `quieres madera` and `dale terminala` were answered by both). Refine who a message is for
+  from context (who he just gave items to, who he is looking at, who is doing the task), not only from names.
+
+Removed: the old Step 10 (final 15-minute independent evaluation). David said on 2026-12-16 that it was for
+something else and is no longer needed; we verify step by step.
 
 ---
 
 ## Live test log
 
 (Exact observations per step, newest last.)
+
+- 2026-12-16 21:00–21:17 UTC-5, David in game, andy + beto, develop dd164a5: dance and wander OK. Failures recorded as T24–T34 and T23 note in Step 10: multi-part orders forgotten, ambiguous house/materials task abandoned or turned into an unrequested house, nearby dark oak ignored, stick instead of axe, too much talk, items given not noticed, idle standing, wander radius 50 error, craft num 0 / invalid item, extra doors, bots not coordinating (second house).
 
 ## src/ changes (and why)
 
