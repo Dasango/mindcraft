@@ -303,6 +303,22 @@ export const actionsList = [
         })
     },
     {
+        // (mcp, T18) place ONE block at exact coordinates like a player: from the inventory, never /setblock,
+        // even with cheat mode on. No existing command places at coordinates (placeHere = own feet only,
+        // fillBlocks = /fill), so block-by-block building from mcp/ is impossible without it. "air" breaks the block.
+        name: '!placeBlockAt',
+        description: 'Place one block from your inventory at exact coordinates, by hand (no cheats). Type "air" breaks the block there.',
+        params: {
+            'type': { type: 'string', description: 'The block to place (or "air" to break).' },
+            'x': { type: 'int', description: 'x coordinate' },
+            'y': { type: 'int', description: 'y coordinate' },
+            'z': { type: 'int', description: 'z coordinate' }
+        },
+        perform: runAsAction(async (agent, type, x, y, z) => {
+            await skills.placeBlock(agent.bot, type, x, y, z, 'bottom', true);
+        })
+    },
+    {
         name: '!fillBlocks',
         description: 'Fill a box between two corners with one block type, or clear it with "air". Much faster than newAction for simple shapes like floors, walls and pillars.',
         params: {
