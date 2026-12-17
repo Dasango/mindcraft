@@ -366,7 +366,13 @@ export class MindServerBridge {
      * so no model and no command string parsing are involved anywhere.
      * Resolves when the command finishes; long actions (collecting, crafting) take a while.
      */
-    async runCommand(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS } = {}) {
+    async runCommand(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS, _fill_checked = false } = {}) {
+        // (T02) a raw fillBlocks over a bot disconnects it. Every fillBlocks (brain plan, dynamic tool, host)
+        // goes through the guard, which walks bots out of the box first or refuses.
+        if (name === 'fillBlocks' && !_fill_checked) {
+            const r = await this.fillBlocksSafe(agent_name ?? this.defaultAgentName(), params, { move_out: true });
+            return { result: r.result ?? null, error: r.error ?? null };
+        }
         // An invalid command makes the bot announce its validation error in open game chat
         // ("The command has no name" spam). Refuse invalid commands here; emit nothing.
         if (typeof name !== 'string' || !name.trim())
@@ -711,7 +717,9 @@ export class MindServerBridge {
             const p = state?.gameplay?.position;
             if (!p) continue;
             const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
-            if (fx >= min_x && fx <= max_x && fz >= min_z && fz <= max_z && fy - 1 <= max_y && fy + 1 >= min_y)
+            // (T02) the body, not the block of its centre: 0.6 wide (±0.3), 1.8 tall, plus the block under the feet
+            const hit = (lo, hi, a, b) => Math.floor(a) <= hi && Math.floor(b) >= lo;
+            if (hit(min_x, max_x, p.x - 0.3, p.x + 0.3) && hit(min_z, max_z, p.z - 0.3, p.z + 0.3) && hit(min_y, max_y, p.y - 1, p.y + 1.8))
                 inside.push({ name, position: { x: fx, y: fy, z: fz } });
         }
         return inside;
@@ -746,7 +754,7 @@ export class MindServerBridge {
             occupants = this._boxOccupants(x1, y1, z1, x2, y2, z2);
             if (occupants.length) return { error: `Still occupied after moving out: ${occupants.map(o => o.name).join(', ')}. Fill refused.`, occupants };
         }
-        const res = await this.runCommand(agent_name, 'fillBlocks', params);
+        const res = await this.runCommand(agent_name, 'fillBlocks', params, { _fill_checked: true });
         return { filled: !res.error, moved_out: !!move_out, result: res.result, error: res.error };
     }
 
