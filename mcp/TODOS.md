@@ -58,7 +58,7 @@ Result (2026-12-16, 18:40–18:43 UTC-5, world on `127.0.0.1:1024`, Java 1.21.4)
   Node 20.18.1) or any MCP host calling `start_bot` with `lan_address: "127.0.0.1:<port>"` for
   `andy` then `beto`.
 
-## Step 2 — Two-way chat with 2+ bots (T11) — `VERIFIED_LIVE`
+## Step 2 — Two-way chat with 2+ bots (T11) — `DONE`
 
 - **T11** Chat MC ↔ host/bots, global and whisper, with routing.
 
@@ -94,9 +94,9 @@ Live result (18:52 UTC-5, temporary mineflayer player `tester_dv` on `127.0.0.1:
 | `/msg beto secret for beto only` | channel whisper, routed_to [beto], heard_by [beto] only ✅ |
 | `/msg andy secret for andy only` | channel whisper, routed_to [andy], heard_by [andy] only ✅ |
 
-Not yet seen by David on his screen → not `DONE`.
+**Approved by David in game on 2026-12-16** (public, named and whispered chat routed correctly).
 
-## Step 3 — Real order understanding (T20) — `PENDING`
+## Step 3 — Real order understanding (T20) — `DONE`
 
 - **T20** General intent from in-game chat, no exact-phrase cases.
 
@@ -104,7 +104,49 @@ Live verification:
 - Unknown chatter does NOT make bots run `come`/follow.
 - Every player message reaches the MCP host (inbox / events) so the host model is the brain.
 
-## Step 4 — Real knockback & 30 s+ fights (T07) — `PENDING`
+What changed (`mcp/` only):
+- Removed `parseIntent` (Spanish keyword regexes) and the watcher that auto-ran actions, including the
+  `come` fallback that made unknown chat send the bots to the player.
+- Player chat is surfaced only: inbox entry + `player_chat` event + new tool `wait_for_chat`
+  (returns as soon as a player speaks, or `timed_out` after ≤55 s). The host model decides.
+- `set_chat_watch` now only toggles the MCP-side reflex "step away from a human who hits you" (Step 6).
+
+Live result:
+- 18:52 UTC-5, temporary player `tester_dv`: "hola", "ven aca", `/msg beto veni pa aca`, "bailen",
+  "andy the weather is nice" all arrived routed correctly; andy moved 0.00 blocks after each (beto only
+  moved from Mindcraft's own mob reflexes: fighting zombies, fleeing a creeper, one death).
+- 19:16–19:26 UTC-5, David played while an external brain (the agent, by hand) read `wait_for_chat`-style
+  chat and drove the bots: understood Spanish and French by meaning ("vengan", "allez suis-moi",
+  "métete en algún cuerpo de agua", "ve donde andy", "corre de beto", "vengan ambos, dile a beto"), routed
+  public/whisper correctly, and the bots moved and answered in chat. **Approved by David in game on
+  2026-12-16** ("responden bien"). The in-chat replies used a temporary, uncommitted relay in
+  `src/models/mock.js` (see Step 4).
+
+## Step 4 — Fast, cheap, persistent brain loop (T21, new) — `PENDING`
+
+- **T21** David's feedback: replies are too slow and a long-running host chat session burns his credits.
+  Bots must react within ~2 s, with a minimal per-message context, from a persistent lightweight brain
+  loop that lives in `mcp/` (not a long chat session).
+  - Fast paths with no model call for simple orders (come, follow, stop, go to X, give, collect N).
+  - Short-context model calls for the rest: last few messages + compact bot state, not the whole history.
+  - Batch messages that arrive together; one call can address both bots.
+  - A supported way for the brain to speak as a bot in game chat (today: the temporary `[[say]]` relay
+    in the mock model, uncommitted; needs a clean design — e.g. a `say` command/tool).
+  - Do not wait on command acks: fire the command and read progress from state.
+
+Live verification: David sends 10+ mixed orders; median bot reaction (chat or movement) ≤2–3 s,
+no host chat session open, and the model cost per message stays small (log tokens per message).
+
+## Step 5 — Two-way events to the brain (T22, new; with T04) — `PENDING`
+
+- **T22** When David kills or hits a bot, the brain never finds out. Push death, damage (with attacker),
+  respawn and disconnect events to the brain/host as they happen (same channel as chat), so it can react
+  ("¿por qué me matas?", come back, defend). Includes **T04** (death notification) and feeds Step 6 (T07).
+
+Live verification: David hits a bot and kills another; within ~2 s the brain gets damage/death/respawn
+events with the right attacker and the bots react visibly.
+
+## Step 6 — Real knockback & 30 s+ fights (T07) — `PENDING`
 
 - **T07** Fights bot-vs-bot and against any target; visible knockback.
 
@@ -112,27 +154,27 @@ Live verification:
 - A mineflayer client hits a bot; the bot's position changes measurably right after the hit.
 - Bot-vs-bot fight lasts ≥30 s with both bots moving and taking damage.
 
-## Step 5 — Visible dance, wander, idle behavior (T08, T09) — `PENDING`
+## Step 7 — Visible dance, wander, idle behavior (T08, T09) — `PENDING`
 
 - **T08** Wander/dance (incl. sneak "shifting").
 - **T09** Bot stands still while the host model thinks.
 
 Live verification: a player watching sees crouch/uncrouch dance, real wandering, and idle life.
 
-## Step 6 — Block-by-block building (T18) — `PENDING`
+## Step 8 — Block-by-block building (T18) — `PENDING`
 
 - **T18** Construction with a plan and verification; no instant cheat fill as "building".
 
 Live verification: on a spoken order, bots build a wooden house with a crafting table and
 furnace by placing blocks; the result is checked block by block.
 
-## Step 7 — Remaining polish — `PENDING`
+## Step 9 — Remaining polish — `PENDING`
 
 Each verified live on its own:
 - **T01** Vision/surface awareness actually used for acting.
 - **T02** `fillBlocks` must not disconnect the bot.
 - **T03** Readable disconnect reasons; no lost actions.
-- **T04** Death notification to the host.
+- **T04** Death notification to the host → done as part of Step 5 (T22).
 - **T05** Long actions do not block the host (async jobs).
 - **T06** Multi-bot start and real coordination.
 - **T10** No junk in game chat ("The command has no name", echoes).
@@ -144,7 +186,7 @@ Each verified live on its own:
 - **T17** Follows counts/instructions exactly (verified inventory deltas).
 - **T19** A second MCP instance attaches to a running bot.
 
-## Step 8 — Final 15-minute independent live evaluation — `PENDING`
+## Step 10 — Final 15-minute independent live evaluation — `PENDING`
 
 A fresh mineflayer evaluator (not the bridge, does not read the code) joins, talks to the bots
 by public chat and whisper, orders the wooden house, measures knockback, watches a 30 s+ fight

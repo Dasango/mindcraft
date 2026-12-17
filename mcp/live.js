@@ -73,59 +73,9 @@ export function healthTransition(prev, cur) {
 }
 
 // ---------- intent from a chat message ----------
-// Empirical by design: the TARGET and the ACTIONS are read out of the message, not assumed.
-// "ven conmigo a matar la tortuga" -> [come, attack turtle]. "perrea" -> dance.
-// Composite messages produce composite step lists, executed in order by the bridge.
-const WORD_TO_ENTITY = {
-    tortuga: 'turtle', cerdo: 'pig', puerco: 'pig', perro: 'dog', vaca: 'cow', pollo: 'chicken', gallina: 'chicken',
-    gato: 'cat', oveja: 'sheep', caballo: 'horse', burro: 'donkey', lobo: 'wolf', zorro: 'fox', cabra: 'goat',
-    abeja: 'bee', calamar: 'squid', rana: 'frog', murcielago: 'bat', aldeano: 'villager',
-    zombie: 'zombie', esqueleto: 'skeleton', araña: 'spider', arana: 'spider', bruja: 'witch', creeper: 'creeper',
-    enderman: 'enderman', slime: 'slime', pillager: 'pillager', saqueador: 'pillager', esqueleto: 'skeleton',
-    fantasma: 'phantom', dragon: 'ender_dragon', tiburon: 'shark',
-};
-const ENTITY_WORDS = new Set(Object.values(WORD_TO_ENTITY));
-
-export function entityFromWord(word) {
-    const w = String(word ?? '').toLowerCase().replace(/[^a-záéíóúñ_ ]/g, '').trim().split(/\s+/).pop() ?? '';
-    return WORD_TO_ENTITY[w] ?? (ENTITY_WORDS.has(w) ? w : null);
-}
-
-/**
- * Parse a player chat message into ordered intent steps.
- * knownPlayers: names of bots/humans currently in game (matched literally as targets).
- * Returns [] for chit-chat with no actionable intent.
- */
-export function parseIntent(text, knownPlayers = []) {
-    const t = String(text ?? '');
-    const low = t.toLowerCase();
-    const steps = [];
-    const has = (re) => re.test(low);
-    // who is named as a person?
-    const namedPlayer = knownPlayers.find(n => n && low.includes(String(n).toLowerCase())) ?? null;
-    // fight target: explicit after a fight verb, else animal word anywhere, else the bots
-    const fightVerb = /(pele|atac|mata|matar|p[eé]gale|pega|golpea|fight|attack|kill|revi[eé]nt)/.test(low);
-    if (fightVerb) {
-        const afterVerb = /(?:mata|ataca|p[eé]gale|pega|golpea|kill|attack)\s+(?:a|al|la|el|una|un|los|las)?\s*([a-záéíóúñ_ ]+)/.exec(low);
-        const word = afterVerb ? afterVerb[1].trim().split(/\s+/).slice(0, 2).join(' ') : '';
-        const entity = entityFromWord(word) ?? Object.keys(WORD_TO_ENTITY).map(w => [w, WORD_TO_ENTITY[w]]).find(([w]) => low.includes(w))?.[1] ?? null;
-        const otherPlayer = namedPlayer && !/^(yo|me|mí|mi)$/.test(namedPlayer) ? namedPlayer : null;
-        if (otherPlayer && entity === null) steps.push({ action: 'attack', target: { player: otherPlayer } });
-        else if (entity) steps.push({ action: 'attack', target: { entity_type: entity } });
-        else steps.push({ action: 'attack', target: { bots: true } });
-    }
-    if (has(/\b(ven|vení|vengan|venid|ven a|ven a conmigo|sígueme|sigueme|acá|aqui|aquí)\b/) || has(/ven conmigo|ven a mi|ven aquí|ven aca/))
-        steps.unshift({ action: 'come' }); // come first, then whatever was asked
-    if (/(casa|house|construye|construí|hazme una|edifica)/.test(low) && !steps.some(s => s.action === 'attack'))
-        steps.push({ action: 'house' });
-    if (/(bail|danc|perre|muevete|mu[ée]vete|shake|ritmo)/.test(low)) steps.push({ action: 'dance' });
-    if (/(deambul|wander|divaga|explora|pasea|da vueltas|sin rumbo|camina(n)? sin)/.test(low)) steps.push({ action: 'wander' });
-    if (/(consigan|consigue|recoge|trae|collect|mina|minad|busca)/.test(low)) {
-        const material = /diamant/.test(low) ? 'diamond_ore' : /hierro|iron/.test(low) ? 'iron_ore' : /carb[oó]n|coal/.test(low) ? 'coal_ore' : /madera|tronco|leña|logs?|palos?/.test(low) ? 'oak_log' : /piedra|stone|adoqu/.test(low) ? 'stone' : null;
-        if (material) steps.push({ action: 'collect', material });
-    }
-    return steps;
-}
+// Removed in step 3 (T20): parseIntent was a list of Spanish keyword regexes that auto-ran actions
+// ("perrea" missed, unknown text fell back to "come" = the bots followed the player). Player chat is
+// now only surfaced (inbox / player_chat events / wait_for_chat); the MCP host model decides what to do.
 
 // ---------- scanBlocks -> surface profile ----------
 export function parseScanBlocks(text) {

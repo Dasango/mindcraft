@@ -227,13 +227,24 @@ export function createServer(bridge) {
     }, async ({ agent, unread_only, include_noise }) => ok(bridge.getInbox(agent, { unread_only, include_noise })));
 
     register('bot_events', {
-        description: 'Recent bot events: bot_died, bot_damaged (with possible_sources), bot_disconnected (decoded reason), chat_reaction (what the watcher did with a chat message).',
+        description: 'Recent bot events: bot_died, bot_damaged (with possible_sources), bot_disconnected (decoded reason), player_chat (a player message arrived; see wait_for_chat / inbox).',
         inputSchema: { agent: agentParam, limit: z.number().int().positive().optional() },
         annotations: { readOnlyHint: true },
     }, async ({ agent, limit }) => ok(bridge.getEvents(agent, limit ?? 50)));
 
+    register('wait_for_chat', {
+        description: 'Wait for the next player chat from Minecraft (public or whisper) and return it — the way to listen to players without polling. '
+            + 'Returns as soon as there is unread player chat (for one bot when agent is given, routed by name/whisper), or {timed_out:true} after timeout_ms. '
+            + 'Chat is never auto-acted on by this server: you read it here and decide what the bots do.',
+        inputSchema: {
+            agent: agentParam,
+            timeout_ms: z.number().int().nonnegative().max(55000).optional().describe('Max wait in ms (default 50000, under typical MCP host request timeouts).'),
+        },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, timeout_ms }) => ok(await bridge.waitForChat(agent, timeout_ms ?? 50000)));
+
     register('set_chat_watch', {
-        description: 'Toggle the built-in chat watcher: when ON (default in production), Minecraft chat makes the addressed bot react IN GAME (come/fight any named target/dance/wander/house/collect) with no external process and no host turn.',
+        description: 'Toggle the MCP-side in-game reflexes (currently only: a bot hit by a human steps away from them). Player chat is NOT acted on automatically any more — read it with wait_for_chat / inbox and decide.',
         inputSchema: { on: z.boolean() },
         annotations: { openWorldHint: true },
     }, async ({ on }) => ok(bridge.setChatWatch(on)));

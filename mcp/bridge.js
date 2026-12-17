@@ -15,11 +15,11 @@ import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
 import {
     parseChatLogLine, parseChatInLine, isNoiseText, decodeDisconnectReason, healthTransition,
-    parseIntent, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
+    parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
     scanBandHeight, wanderTarget, fleeTarget,
 } from './live.js';
 
-export { parseScanBlocks, surfaceProfile, parseIntent } from './live.js';
+export { parseScanBlocks, surfaceProfile } from './live.js';
 
 /** "- oak_log: 4" lines of !inventory -> {oak_log: 4}. */
 export function parseInventoryText(text) {
@@ -194,6 +194,7 @@ export class MindServerBridge {
         this._external_log_path = options.logPath ?? null;
         this._spawned_username = null;
         this._chat_last = {};
+        this._chat_waiters = [];          // wait_for_chat callers woken by new player chat
         this._public_recent = new Map(); // "public|from|text" -> {t, item}: one inbox entry per public message
         this._chat_busy = new Set();
         this._wander_stop = new Set();
@@ -490,14 +491,14 @@ export class MindServerBridge {
             const item = this._pushInbox({ agent: routed_to.length === 1 ? routed_to[0] : null, from, text, channel, routed_to, heard_by: [agent], addressed: named.length > 0, kind });
             this._public_recent.set(key, { t: now, item });
             for (const [k, v] of this._public_recent) if (now - v.t > 10000) this._public_recent.delete(k);
-            this._maybeReactToChat(item);
+            this._surfaceChat(item);
             return true;
         }
         const key = `whisper|${agent}|${from}|${text}`;
         if (now - (this._chat_last[key] ?? 0) < 4000) return false;
         this._chat_last[key] = now;
         const item = this._pushInbox({ agent, from, text, channel: 'whisper', routed_to: [agent], heard_by: [agent], addressed: true, kind });
-        this._maybeReactToChat(item);
+        this._surfaceChat(item);
         return true;
     }
 
@@ -519,54 +520,36 @@ export class MindServerBridge {
         })().catch(() => {});
     }
 
-    _maybeReactToChat(entry) {
-        if (!this.chat_watch || entry.kind !== 'player_chat' || !entry.from) return;
-        if (['MCP', 'system'].includes(entry.from)) return;
-        const in_game = this.agents.filter(a => a.in_game).map(a => a.name);
-        if (in_game.includes(entry.from)) return;
-        // Routing was decided once in _routeChat (whisper -> recipient; public -> named bots or all).
-        for (const bot of (entry.routed_to ?? [entry.agent]).filter(b => in_game.includes(b))) {
-            if (this._chat_busy.has(bot)) continue;
-            this._chat_busy.add(bot);
-            void this._executeIntent(bot, entry)
-                .catch(e => this._pushEvent('chat_reaction', bot, { text: entry.text, error: e?.message ?? String(e) }))
-                .finally(() => this._chat_busy.delete(bot));
-        }
+    /**
+     * Step 3 (T20): chat is never auto-acted on with keyword rules any more. Every player message is
+     * surfaced to the MCP host — inbox entry, a player_chat event, and it wakes wait_for_chat — and
+     * the host model (the brain) decides what the bots do.
+     */
+    _surfaceChat(entry) {
+        if (entry.kind !== 'player_chat' || !entry.from) return;
+        this._pushEvent('player_chat', entry.agent, { from: entry.from, text: entry.text, channel: entry.channel, routed_to: entry.routed_to, inbox_id: entry.id });
+        const waiters = this._chat_waiters.splice(0);
+        for (const w of waiters) w();
     }
 
-    /** Execute every intent found in one chat message, in order (come -> fight -> dance...). */
-    async _executeIntent(bot, entry) {
-        const known = [...new Set([...this.agents.filter(a => a.in_game).map(a => a.name), ...Object.values(this.states).flatMap(s => s?.nearby?.humanPlayers ?? [])])];
-        let steps = parseIntent(entry.text, known);
-        if (!steps.length) steps = [{ action: 'come' }];
-        const done = [];
-        for (const step of steps) {
-            if (step.action === 'come') {
-                const r = await this.runCommand(bot, 'goTo', { target: { player: entry.from }, closeness: 2 }, { timeout_ms: 45000 });
-                done.push({ ...step, ok: !r.error, detail: r.error ?? String(r.result ?? '').slice(0, 100) });
-            } else if (step.action === 'attack' && step.target?.bots) {
-                const two = this.agents.filter(a => a.in_game).map(a => a.name).slice(0, 2);
-                if (two.length < 2) { done.push({ ...step, ok: false, detail: 'needs two bots in game' }); continue; }
-                const f = await this.fightMatch(two[0], two[1], { timeout_ms: 30000 });
-                done.push({ ...step, ok: f.both_damaged, detail: `both_damaged=${f.both_damaged} concurrent=${f.concurrent_damage} min=${JSON.stringify(f.min_hp)}` });
-            } else if (step.action === 'attack') {
-                const r = await this.runCommand(bot, 'attack', { target: step.target }, { timeout_ms: 90000 });
-                done.push({ ...step, ok: !r.error, detail: r.error ?? String(r.result ?? '').slice(0, 100) });
-            } else if (step.action === 'dance') {
-                this.startDance(bot, { seconds: 15 }); done.push({ ...step, ok: true, detail: 'dance job started' });
-            } else if (step.action === 'wander') {
-                this.startWander(bot, { radius: 8, seconds: 30 }); done.push({ ...step, ok: true, detail: 'wander job started' });
-            } else if (step.action === 'house') {
-                const material = /madera|wood|planks|tablas/.test(entry.text.toLowerCase()) ? 'oak_planks' : /tierra|dirt/.test(entry.text.toLowerCase()) ? 'dirt' : 'dirt';
-                const furniture = /mesa|horno|table|furnace/.test(entry.text.toLowerCase());
-                const h = await this.buildDirtHouse(bot, entry.from, { material, furniture });
-                done.push({ ...step, ok: !h.error, detail: h.error ?? `boxes=${h.boxes} at ${JSON.stringify(h.origin)}` });
-            } else if (step.action === 'collect') {
-                const c = await this.collectVerified(bot, step.material, 2);
-                done.push({ ...step, ok: c.ok, detail: `gained=${c.gained} exact=${c.exact} error=${c.error ?? '-'}` });
-            }
+    /** Resolves with unread player chat (optionally for one bot) as soon as there is some, or after timeout_ms. */
+    async waitForChat(agent_name, timeout_ms = 50000) {
+        const pick = () => this.inbox.filter(i => i.kind === 'player_chat' && !i.read
+            && (!agent_name || i.agent === agent_name || (i.routed_to ?? []).includes(agent_name)));
+        const deadline = Date.now() + Math.max(0, timeout_ms);
+        this._ensureLogTimer();
+        this._pollSpawnLog();
+        let found = pick();
+        while (!found.length && Date.now() < deadline) {
+            await new Promise(resolve => {
+                const t = setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now())));
+                this._chat_waiters.push(() => { clearTimeout(t); resolve(); });
+            });
+            this._pollSpawnLog();
+            found = pick();
         }
-        this._pushEvent('chat_reaction', bot, { text: entry.text, steps: done });
+        for (const i of found) i.read = true;
+        return { messages: found, timed_out: found.length === 0 };
     }
 
     getInbox(agent_name, { unread_only = false, include_noise = false } = {}) {
