@@ -508,7 +508,10 @@ export class Agent {
         this.bot.on('entityHurt', (entity, source) => {
             if (entity !== this.bot.entity) return;
             const who = source ? (source.username ?? source.name ?? source.type ?? 'unknown') : 'environment';
-            setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0)), 100);
+            // where the bot and the attacker were, so the MCP can jump away from the attacker at once (T07)
+            const xyz = (p) => p ? [p.x, p.y, p.z].map(v => v.toFixed(1)).join(',') : '-';
+            const at = xyz(this.bot.entity.position), from = xyz(source?.position);
+            setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0) + ' at ' + at + ' from ' + from), 60);
         });
         this.bot.on('respawn', () => console.log(this.name, 'game-event respawn - : respawned'));
         this.bot.on('kicked', (reason) => {

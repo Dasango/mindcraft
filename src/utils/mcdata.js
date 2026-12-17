@@ -72,6 +72,15 @@ export function initBot(username) {
     if (view_distance > 0) options.viewDistance = view_distance;
 
     const bot = createBot(options);
+    // (mcp, T07) knockback: this node-minecraft-protocol already reads entity_velocity in blocks per tick, and
+    // mineflayer divides it by 8000 once more, so a hit moved the bot 0.00 blocks (measured live, 2026-12-16).
+    // Registered at login, after mineflayer's own handler (its plugins load once the version is known), this puts
+    // the real velocity on the bot's own body.
+    bot.once('login', () => bot._client.on('entity_velocity', (packet) => {
+        const v = packet.velocity;
+        if (!v || !bot.entity || packet.entityId !== bot.entity.id) return;
+        if ([v.x, v.y, v.z].some(n => !Number.isInteger(n))) bot.entity.velocity.set(v.x, v.y, v.z);
+    }));
     // what acts before the pathfinder and the other plugins in a tick: see tick.js
     startTickPhase(bot, 'early');
 

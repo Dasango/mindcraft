@@ -29,7 +29,10 @@ export function parseGameEventLine(line) {
     let m = /^(\S+) game-event (hurt|respawn) (\S+) : (.*)$/.exec(s);
     if (m) {
         const hp = /health (\d+)/.exec(m[4]);
-        return { agent: m[1], type: m[2] === 'hurt' ? 'game_hurt' : 'game_respawn', by: m[3] === '-' ? null : m[3], health: hp ? Number(hp[1]) : null };
+        const xyz = (s) => { const v = (s ?? '').split(',').map(Number); return v.length === 3 && v.every(Number.isFinite) ? { x: v[0], y: v[1], z: v[2] } : null; };
+        const at = / at (\S+)/.exec(m[4]), from = / from (\S+)/.exec(m[4]);
+        return { agent: m[1], type: m[2] === 'hurt' ? 'game_hurt' : 'game_respawn', by: m[3] === '-' ? null : m[3], health: hp ? Number(hp[1]) : null,
+            at: xyz(at?.[1]), from: xyz(from?.[1]) };
     }
     m = /^Agent died:\s+(\S+)\s+(.*)$/.exec(s);
     if (m) {

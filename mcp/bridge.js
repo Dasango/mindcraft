@@ -452,7 +452,7 @@ export class MindServerBridge {
             const line = raw.replace(/\r$/, '');
             const gev = parseGameEventLine(line);
             if (gev) {
-                this._pushEvent(gev.type, gev.agent, { by: gev.by, health: gev.health, message: gev.message, source: 'game' });
+                this._pushEvent(gev.type, gev.agent, { by: gev.by, health: gev.health, message: gev.message, at: gev.at ?? null, from: gev.from ?? null, source: 'game' });
                 found++;
                 continue;
             }

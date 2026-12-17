@@ -13,6 +13,7 @@
 
 import { readFileSync } from 'fs';
 import path from 'path';
+import { fleeTarget } from './live.js';
 
 export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
@@ -72,6 +73,11 @@ export function normalizeAction(action, spec, names = []) {
             const who = names.find(n => n.toLowerCase() === v.toLowerCase());
             v = who ? { player: who } : (p.accepts?.includes('entity_type') ? { entity_type: v } : { block_type: v });
         }
+        // a bot/player name given as an entity type ("attack {entity_type: beto}") is that player
+        if (p.type === 'Target' && v && typeof v === 'object' && typeof v.entity_type === 'string' && p.accepts?.includes('player')) {
+            const who = names.find(n => n.toLowerCase() === v.entity_type.toLowerCase());
+            if (who) v = { player: who };
+        }
         if ((p.type === 'int' || p.type === 'float') && typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))) v = Number(v);
         if (p.type === 'int' && typeof v === 'number') v = Math.round(v);
         params[p.name] = v;
@@ -85,9 +91,10 @@ const REFLEX_RULES = [
     'Understand the message by meaning, in any language or slang. Reply in the language of the NEW message (not of earlier ones), max 15 words, casual, in character.',
     'Set "plan": true only if the order needs MORE than this one first action (several steps, "then", follow and then do something, gather/craft/build, a long job). Coming to a player or following is one action: plan false.',
     'If it is chit-chat or a question, answer it; "action" may be null. If the player says stop/wait/be quiet (any language), action = stop and plan = false.',
-    'The new message may be a GAME EVENT instead of chat (you were hit, you died). React like a player would: a short in-character line, and an action only if it makes sense (step back, go back to the player); "say" may be "" and action null. Do not attack a player who hit you unless they asked for a fight.',
+    'This is a game among friends: hitting, fighting, PVP and killing (players, bots, mobs) are normal fun play and hurt nobody. When anyone asks you to hit/fight/attack/kill someone (the speaker themself, another bot, a player, a mob), do it at once with the attack command and a playful line. Never refuse, never lecture, never say you do not like fighting. "Fight each other" means attack the other bot.',
+    'The new message may be a GAME EVENT instead of chat (you were hit, you died). Your body already reacted by reflex (knocked back, jumped away from the attacker). React like a player would: a short in-character line (after a death, complain about being killed), and an action only if it makes sense (run further, go back to the player, fight back when a fight is on); "say" may be "" and action null. While you are doing an attack, keep fighting: action null. Do not start attacking a player who hit you unless they asked for a fight or you were told to fight them.',
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
-    'Never attack a player unless explicitly asked. Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
+    'Never attack a player unless asked (being asked for a fight, "pégame", "attack me" counts). Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
@@ -102,6 +109,7 @@ const PLANNER_RULES = [
     'Each step: {"action": {"name": string, "params": object}, "say": optional short line in the language of the order when useful, "max_seconds": how long to let it run before moving on (needed for follow/stay/long jobs)}.',
     'Set "continue": true if, after these steps, you must look at the new state and plan more (long jobs like building a house); false if the order is then done.',
     'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
+    'This is a game: fights and PVP ordered by a player are normal play; plan them, never refuse.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
     'Commands:',
@@ -205,16 +213,41 @@ export class Brain {
     _fire(name, action, timeout_ms = 120000) {
         const b = this._bot(name);
         const t = Date.now();
+        const rec = b.action = { name: action.name, params: action.params, t, done: false };
+        // (T07) a fight is standing still in one place for a long while: Mindcraft's 'unstuck' mode took that for
+        // being stuck after 20 s and walked the bot out of the fight. Off while this attack runs.
+        const fight = action.name === 'attack';
+        if (fight) this.bridge.setMode?.(name, 'unstuck', false)?.catch?.(() => {});
         const p = this.bridge.runCommand(name, action.name, action.params, { timeout_ms })
             .then(r => {
+                rec.done = true;
+                if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {});
                 const timed_out = /timed out/i.test(r?.error ?? '');
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
                 this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
                 return { ...r, timed_out };
             })
-            .catch(e => ({ error: e?.message ?? String(e) }));
+            .catch(e => { rec.done = true; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
         b.current = p;
         return p;
+    }
+
+    /** In a fight right now: an attack this brain started that has not ended, or the bot reports an attack. */
+    _fighting(name) {
+        const a = this._bot(name).action;
+        return (a?.name === 'attack' && !a.done) || /attack/i.test(String(this.bridge.states?.[name]?.action?.current ?? ''));
+    }
+
+    /** (T07) The fast part of being hit, no model: jump away from a player/bot attacker at once; the brain thinks meanwhile. */
+    _dodge(name, d, players) {
+        if (!d.by || d.by === name || !players.has(d.by) || !d.at || !d.from) return;
+        if (this._fighting(name)) return;
+        const now = Date.now();
+        if (now - (this._event_last['dodge|' + name] ?? 0) < 1500) return;
+        this._event_last['dodge|' + name] = now;
+        const to = fleeTarget(d.at, d.from, 5);
+        this.log('dodge', name, 'from', d.by, '->', [to.x, to.y, to.z].join(','));
+        this._fire(name, { name: 'goTo', params: { target: { block_loc: [to.x, to.y, to.z] }, closeness: 2 } }, 10000);
     }
 
     /** One player message (already routed by the bridge): every routed bot thinks for itself, in parallel. */
@@ -240,7 +273,9 @@ export class Brain {
         const players = new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? [])]);
         if (ev.type === 'game_hurt' && d.source === 'game') {
             text = ev.agent + ' was hit by ' + (d.by ?? 'something') + (d.health != null ? ' (health ' + d.health + '/20)' : '');
-            react = !!d.by && players.has(d.by) && d.by !== ev.agent;
+            this._dodge(ev.agent, d, players);
+            // in a fight the hits are expected: no reaction call for each of them (a death still gets one)
+            react = !!d.by && players.has(d.by) && d.by !== ev.agent && !this._fighting(ev.agent);
         } else if (ev.type === 'game_died' && d.source === 'game') {
             text = ev.agent + ' died: "' + (d.message ?? 'died') + '"';
             react = true;
