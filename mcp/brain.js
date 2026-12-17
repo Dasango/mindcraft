@@ -88,7 +88,7 @@ const REFLEX_RULES = [
     'The new message may be a GAME EVENT instead of chat (you were hit, you died). React like a player would: a short in-character line, and an action only if it makes sense (step back, go back to the player); "say" may be "" and action null. Do not attack a player who hit you unless they asked for a fight.',
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
     'Never attack a player unless explicitly asked. Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
-    'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around / exploring / killing time = wander.',
+    'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Vec3 from 'vec3';
-import { dance, wander, glance } from '../../../src/agent/library/moves.js';
+import { dance, wander, glance, stepAhead } from '../../../src/agent/library/moves.js';
 import { Brain, compactCommands } from '../../brain.js';
 
 function fakeBot() {
@@ -16,7 +16,10 @@ function fakeBot() {
         look() { this.looks++; return Promise.resolve(); },
         lookAt() { this.looks++; return Promise.resolve(); },
         swingArm() { this.swings++; },
-        pathfinder: { stop() {}, setGoal() {}, goto: () => new Promise(r => setTimeout(r, 50)) },
+        pathfinder: { stop() {}, setGoal() {}, setMovements() {}, goto: () => new Promise(r => setTimeout(r, 50)) },
+        world: {},   // "x,y,z" -> block name; default: stone below y 64, air above
+        blockAt(p) { const k = p.x + ',' + p.y + ',' + p.z; const name = this.world[k] ?? (p.y < 64 ? 'stone' : 'air'); return { name, boundingBox: name === 'air' || /water|lava/.test(name) ? 'empty' : 'block' }; },
+        dig() { this.dug = true; }, placeBlock() { this.placed = true; },
     };
     bot.entities.me = bot.entity;
     return bot;
@@ -53,8 +56,8 @@ test('dance stops quickly when interrupted (!stop / new order)', async () => {
 test('wander walks and pauses, and stops on interrupt', async () => {
     const bot = fakeBot();
     setTimeout(() => { bot.interrupt_code = true; }, 1200);
-    const walks = await wander(bot, 60, 8);
-    assert.ok(walks >= 1);
+    const done = await wander(bot, 60, 8);
+    assert.ok(done.stroll + done.circle + done.pause >= 1);
     assert.match(bot.output, /Wandered/);
 });
 
@@ -84,4 +87,39 @@ test('brain: dance/wander are offered to the model, glance is not, and the speak
     assert.equal(calls[0], 'glance {"player_name":"David"}');
     assert.equal(calls[1], 'MODEL');
     assert.ok(calls.some(c => c.startsWith('dance ')), calls.join(' | '));
+});
+
+test('stepAhead sees step-ups, walls, drops and lava (wander/dance never walk into them)', () => {
+    const bot = fakeBot();            // facing yaw 0 = -z
+    assert.equal(stepAhead(bot, 0), 'ok');
+    bot.world['0,64,-1'] = 'stone';
+    assert.equal(stepAhead(bot, 0), 'jump');
+    bot.world['0,65,-1'] = 'stone';
+    assert.equal(stepAhead(bot, 0), 'blocked');
+    bot.world = { '0,63,-1': 'air', '0,62,-1': 'air' };
+    assert.equal(stepAhead(bot, 0), 'unsafe');
+    bot.world = { '0,63,-1': 'lava' };
+    assert.equal(stepAhead(bot, 0), 'unsafe');
+});
+
+test('wander circles with the walk keys, turning as it goes, and never digs or places', async () => {
+    const bot = fakeBot();
+    const real = Math.random;
+    Math.random = () => 0.5;          // forces a "circle" segment
+    try {
+        setTimeout(() => { bot.interrupt_code = true; }, 1500);
+        const done = await wander(bot, 30, 8);
+        assert.equal(done.circle, 1);
+    } finally { Math.random = real; }
+    assert.ok(bot.log.includes('forward=true'));
+    assert.ok(bot.looks >= 5);
+    assert.ok(!bot.dug && !bot.placed);
+    assert.ok(Object.values(bot.controls).every(v => v === false));
+});
+
+test('dance spams sneak with clicks at the air', async () => {
+    const bot = fakeBot();
+    await dance(bot, 2, 'shift');
+    assert.ok(bot.swings >= 6);
+    assert.ok(!bot.dug && !bot.placed);
 });

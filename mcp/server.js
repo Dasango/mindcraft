@@ -407,14 +407,14 @@ export function createServer(bridge, { brain = null } = {}) {
     });
 
     register('wander', {
-        description: 'Wander job: the bot strolls to random spots around where it is and pauses to look around (bot command !wander). Pauses while the bot has a real task.',
+        description: 'Wander job (bot command !wander): casual walking to pass the time — strolls, circles and curves, look-arounds, an occasional jump or crouch; stays in the radius and never breaks or places blocks.',
         inputSchema: { agent: agentParam, radius: z.number().int().positive().optional(), seconds: z.number().int().positive().optional() },
         annotations: { openWorldHint: true },
     }, async ({ agent, radius, seconds }) => ok(bridge.startWander(agent, { radius, seconds })));
 
     register('dance', {
-        description: 'Dance job (bot command !dance): crouch/uncrouch "shifting", jumps, spins and side steps facing the nearest player. style: mix (default) | shift (perreo) | jump | spin | sway.',
-        inputSchema: { agent: agentParam, seconds: z.number().int().positive().optional(), style: z.enum(['mix', 'shift', 'jump', 'spin', 'sway']).optional() },
+        description: 'Dance job (bot command !dance): what a player does to dance: crouch spam ("shifting") + clicks at the air, hops around, spins, facing the nearest player. style: mix (default) | shift (perreo) | jump | spin.',
+        inputSchema: { agent: agentParam, seconds: z.number().int().positive().optional(), style: z.enum(['mix', 'shift', 'jump', 'spin']).optional() },
         annotations: { openWorldHint: true },
     }, async ({ agent, seconds, style }) => ok(bridge.startDance(agent, { seconds, style })));
 
