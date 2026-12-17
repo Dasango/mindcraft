@@ -13,6 +13,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
+import { buildHouse as buildHouseByHand } from './builder.js';
 import {
     parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, healthTransition,
     parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
@@ -763,38 +764,15 @@ export class MindServerBridge {
         };
     }
 
-    async buildDirtHouse(agent_name, player_name, { material = 'dirt', furniture = false } = {}) {
-        const bot = agent_name ?? this.defaultAgentName();
-        if (!bot || !player_name) return { error: 'build_house needs a bot and a player to build near.' };
-        const loc = await this.runCommand(bot, 'locate', { target: { player: player_name } }, { timeout_ms: 10000 });
-        const m = /\((-?\d+), (-?\d+), (-?\d+)\)/.exec(loc.result ?? '');
-        if (!m) return { error: `could not locate ${player_name}: ${loc.error ?? loc.result ?? 'no answer'}` };
-        const [px, py, pz] = m.slice(1).map(Number);
-        try { await this.setMode(bot, 'cheat', true); } catch { /* manual fill fallback */ }
-        const ox = px + 6, oy = py, oz = pz;
-        const boxes = [
-            { x1: ox, y1: oy, z1: oz, x2: ox + 4, y2: oy + 2, z2: oz },
-            { x1: ox, y1: oy, z1: oz + 4, x2: ox + 1, y2: oy + 2, z2: oz + 4 },
-            { x1: ox + 3, y1: oy, z1: oz + 4, x2: ox + 4, y2: oy + 2, z2: oz + 4 },
-            { x1: ox, y1: oy, z1: oz, x2: ox, y2: oy + 2, z2: oz + 4 },
-            { x1: ox + 4, y1: oy, z1: oz, x2: ox + 4, y2: oy + 2, z2: oz + 4 },
-            { x1: ox, y1: oy + 3, z1: oz, x2: ox + 4, y2: oy + 3, z2: oz + 4 },
-        ];
-        let done = 0;
-        for (const box of boxes) {
-            const res = await this.fillBlocksSafe(bot, { type: material, ...box }, { move_out: true });
-            if (res.error) return { error: res.error, boxes_done: done, origin: [ox, oy, oz] };
-            done++;
-        }
-        if (furniture) {
-            // crafting table + furnace inside on the floor (single blocks via safe fill)
-            for (const [type, x, z] of [['crafting_table', ox + 1, oz + 1], ['furnace', ox + 3, oz + 1]]) {
-                const res = await this.fillBlocksSafe(bot, { type, x1: x, y1: oy, z1: z, x2: x, y2: oy, z2: z }, { move_out: true });
-                if (res.error) return { error: `${type}: ${res.error}`, boxes_done: done, origin: [ox, oy, oz] };
-                done++;
-            }
-        }
-        return { built: true, boxes: done, origin: [ox, oy, oz], material, furniture, door_at: [ox + 2, oy, oz + 4] };
+    /**
+     * Wooden house built block by block (T18): gathers wood, crafts planks/door/crafting table/furnace,
+     * places every block by hand with !placeBlockAt and reads each back with !blockAt. No cheats, no /fill.
+     * (Replaces buildDirtHouse, which turned cheats on and /fill-ed boxes.)
+     */
+    async buildHouse(agent_name, opts = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { built: false, error: 'No agent. Call start_bot first.' };
+        return buildHouseByHand(this, agent, opts);
     }
 
     /** Build by verified steps: run, check, abort on first failure. Unverified steps are never "done". */

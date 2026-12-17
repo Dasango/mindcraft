@@ -262,12 +262,30 @@ Known gaps: whether other players see the 120 ms crouch toggles smoothly is unme
 the block straight ahead (it can brush a corner); while following/walking the pathfinder overrides the glance; an idle
 bot does not walk on its own unless `set_idle_wander` is on (by design).
 
-## Step 8 — Block-by-block building (T18) — `PENDING`
+## Step 8 — Block-by-block building (T18) — `IMPLEMENTED, awaiting David's in-game test`
 
 - **T18** Construction with a plan and verification; no instant cheat fill as "building".
 
 Live verification: on a spoken order, bots build a wooden house with a crafting table and
 furnace by placing blocks; the result is checked block by block.
+
+Implementation (2026-12-16, branch swarm/build, NOT tested in game yet — unit tests with a fake world only):
+- `mcp/builder.js`: `planWoodenHouse` (5x5 outside, 3-high walls, flat roof, door in the middle of the wall
+  facing the player, crafting table + furnace inside; order = walls bottom-up corners first, roof from the edges
+  inwards, so every block has support), `materialsFor`, and `buildHouse`: site 3 blocks east of the player who
+  asked -> wood type (inventory or nearest tree) -> foundation planks where the ground has holes -> collect logs ->
+  craft planks / crafting table / door -> wooden pickaxe + 8 stone -> furnace -> clear the inside -> place every
+  block with `!placeBlockAt` (by hand, never /setblock) and read it back with `!blockAt` (1 retry) -> final
+  read-back of every block -> report {built, placed, verified_at_end, missing_by_role, failures}.
+- Brain: `buildHouse(wood?)` is an mcp-side command offered to the reflex and the planner. The reflex fires it as the
+  first action (the bot starts gathering at once); any newer order (e.g. "paren") cancels it between blocks; at the
+  end the bot says one honest line in the order's language built from the real report. `fillBlocks` and
+  `placeBlockAt` are hidden from the models so they cannot "build" with /fill or with 6 loose steps.
+- MCP tool `build_house` (same builder). The old `buildDirtHouse` (cheat mode + /fill) is removed.
+- Known gaps: flat roof, one fixed size; no terrain levelling beyond filling holes (trees/slopes in the footprint are
+  broken/filled block by block); the pathfinder may dig through a wall if the bot gets boxed in; from scratch it needs
+  ~22 logs + 8 stone (several minutes); the furnace is skipped (and reported) if no stone is reachable; with 2 bots
+  both may start building (T23) — test with one bot named.
 
 ## Step 9 — Remaining polish — `PENDING`
 
@@ -314,6 +332,9 @@ If it fails: honest write-up here, nothing marked done.
   in the world). The agent's own answering behavior is unchanged.
 - Step 4: `src/agent/commands/actions.js` — `!say` command (instant, does not interrupt the current action).
   Nothing in `mcp/` can make a bot speak in game chat.
+- Step 8: `src/agent/commands/actions.js` — `!placeBlockAt(type,x,y,z)`: places one block at exact coordinates
+  from the inventory (`skills.placeBlock(..., dontCheat=true)`); "air" breaks it. No existing command could place at
+  coordinates (`!placeHere` = own feet, `!fillBlocks` = /fill), so block-by-block building from `mcp/` was impossible.
 - Step 5: `src/agent/agent.js` — `game-event hurt <attacker>` / `game-event respawn` log lines. Who hit the bot
   is only known inside the agent process (mineflayer `damage_event` source); nothing printed or emitted it.
 - From earlier work (pre-roadmap): `src/agent/agent.js` — MCP-issued commands do not announce

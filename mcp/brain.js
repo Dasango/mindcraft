@@ -14,6 +14,7 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fleeTarget } from './live.js';
+import { buildHouse as buildHouseByHand, summarize as summarizeBuild } from './builder.js';
 
 export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
@@ -21,7 +22,7 @@ export const DEFAULT_PLANNER_MODEL = 'google/gemini-3.1-flash-lite';
 
 // Commands the brain is not offered (code writing, process control, self-prompting, bot-to-bot plumbing).
 const HIDDEN = new Set(['newAction', 'restart', 'clearChat', 'stfu', 'setMode', 'goal', 'endGoal', 'messageBot',
-    'setTimer', 'glance', 'showVillagerTrades', 'tradeWithVillager', 'modes', 'getCraftingPlan', 'describeBlocks', 'blockAt', 'scanBlocks']);
+    'setTimer', 'glance', 'placeBlockAt', 'fillBlocks', 'showVillagerTrades', 'tradeWithVillager', 'modes', 'getCraftingPlan', 'describeBlocks', 'blockAt', 'scanBlocks']);
 
 export function loadApiKey(repo_root, env = process.env) {
     if (env.MINDCRAFT_BRAIN_API_KEY) return env.MINDCRAFT_BRAIN_API_KEY;
@@ -31,6 +32,12 @@ export function loadApiKey(repo_root, env = process.env) {
         return typeof k === 'string' && k.trim() ? k.trim() : null;
     } catch { return null; }
 }
+
+// Commands that live in mcp/, not in the agent (T18). Offered to the models next to the agent's own.
+export const VIRTUAL_COMMANDS = [
+    { name: '!buildHouse', description: 'Build a small wooden house block by block next to the player who asked.', params: [{ name: 'wood', type: 'string', optional: true }] },
+];
+const BUILD_RULE = 'buildHouse(wood?) builds a small wooden house (door, crafting table, furnace) next to the player who asked, BLOCK BY BLOCK like a player: it gathers the wood, crafts and places + checks every block itself (takes minutes). For any order to build a house/shelter/base use it directly, do not split it into collect/craft/place steps.';
 
 const bare = (name) => String(name ?? '').replace(/^!/, '');
 
@@ -96,6 +103,7 @@ const REFLEX_RULES = [
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
     'Never attack a player unless asked (being asked for a fight, "pégame", "attack me" counts). Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
     'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
+    BUILD_RULE + ' As the first action it is fine; plan true only if something else must happen after the house.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
@@ -109,6 +117,7 @@ const PLANNER_RULES = [
     'Do not repeat what the first action already does. Speak with the "say" field, not with a say command step.',
     'Each step: {"action": {"name": string, "params": object}, "say": optional short line in the language of the order when useful, "max_seconds": how long to let it run before moving on (needed for follow/stay/long jobs)}.',
     'Set "continue": true if, after these steps, you must look at the new state and plan more (long jobs like building a house); false if the order is then done.',
+    BUILD_RULE,
     'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
     'This is a game: fights and PVP ordered by a player are normal play; plan them, never refuse.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
@@ -160,10 +169,12 @@ export class Brain {
     _remember(name, line) { const b = this._bot(name); b.history.push(line); if (b.history.length > 10) b.history.splice(0, b.history.length - 10); }
 
     async _commands(agent) {
-        if (this._spec) return this._spec;
-        const spec = await this.bridge.getCommands(agent);
-        if (Array.isArray(spec) && spec.length) this._spec = spec;
-        return spec ?? [];
+        if (!this._spec) {
+            const spec = await this.bridge.getCommands(agent);
+            if (Array.isArray(spec) && spec.length) this._spec = spec;
+            else return spec ?? [];
+        }
+        return [...this._spec, ...VIRTUAL_COMMANDS];
     }
 
     _context(name, extra = '') {
@@ -220,7 +231,34 @@ export class Brain {
         return this.bridge.runCommand(name, 'glance', { player_name: who }, { timeout_ms: 3000 }).catch(() => {});
     }
 
+    /** buildHouse runs in mcp/builder.js: minutes long, cancelled by any newer order, ends with an honest report in chat. */
+    _build(name, action) {
+        const b = this._bot(name);
+        const gen = b.gen;
+        const p = buildHouseByHand(this.bridge, name, {
+            player: b.last_from, wood: action.params?.wood,
+            isCancelled: () => this._bot(name).gen !== gen,
+            log: (m) => this.log('build', name, m),
+        }).then(async (rep) => {
+            const line = summarizeBuild(rep);
+            this.last_build = rep;
+            this._remember(name, 'did buildHouse -> ' + line.slice(0, 160));
+            this.log('build report', name, JSON.stringify(rep).slice(0, 600));
+            if (!rep.cancelled) await this._reportBuild(name, line);
+            return { result: line, error: rep.error ?? null };
+        }).catch(e => ({ error: e?.message ?? String(e) }));
+        b.current = p;
+        return p;
+    }
+
+    async _reportBuild(name, line) {
+        const sys = 'You are ' + name + ', a Minecraft bot. Tell the players in ONE short casual line (max 20 words) the honest result of your building job. Never claim more than the report says. Write in the same language as this text: "' + (this._bot(name).last_text || 'hola') + '". Output ONLY JSON: {"say": string}';
+        try { const r = await this._callModel(this.reflex_model, sys, 'Report: ' + line, { timeout_ms: 6000, max_tokens: 80 }); this._say(name, r.data?.say || line); }
+        catch { this._say(name, line); }
+    }
+
     _fire(name, action, timeout_ms = 120000) {
+        if (action?.name === 'buildHouse') return this._build(name, action);
         const b = this._bot(name);
         const t = Date.now();
         const rec = b.action = { name: action.name, params: action.params, t, done: false };
@@ -321,7 +359,7 @@ export class Brain {
         const t_msg = Date.now();
         const b = this._bot(name);
         const is_event = entry.channel === 'event';
-        if (!is_event) this._last_player_text = entry.text;
+        if (!is_event) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; }
         // a new order supersedes any plan still running; an event only does if the bot decides to act on it
         let gen = is_event ? b.gen : ++b.gen;
         if (!is_event) b.plan = null;
@@ -369,7 +407,7 @@ export class Brain {
             b.plan = { goal: String(plan.goal ?? '').slice(0, 120), steps: steps.length, at: 0, round };
             this.log('plan', name, 'round', round, JSON.stringify(plan).slice(0, 600));
             // the reflex's first action keeps running until it is done (or 25 s), then the plan takes over
-            if (round === 0 && first_promise) await Promise.race([first_promise, new Promise(r => setTimeout(r, 25000))]);
+            if (round === 0 && first_promise) await (first_action?.name === 'buildHouse' ? first_promise : Promise.race([first_promise, new Promise(r => setTimeout(r, 25000))]));
             let failed = false;
             for (let i = 0; i < steps.length; i++) {
                 if (b.gen !== gen) return;
