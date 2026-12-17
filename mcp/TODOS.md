@@ -374,6 +374,21 @@ Recorded only, to fix later, one item at a time, verified by David in game.
   materials, beto decided on its own to build a house, and kept building one without being asked; andy stood
   still for no clear reason. Long-context agent frameworks already deal with this kind of planning; look at how
   before designing it. The bot must never be left idle with an unfinished goal.
+  **David, 21:23: this is NOT one step.** It is very hard and must be thought through very carefully, then
+  broken into smaller pieces before any of it is built. What it has to handle:
+  - **Changing, active, reactive.** The task can change at any moment, and the bots must adapt right then,
+    not finish an old plan.
+  - **Negotiate a plan together.** "Let's make a house": while they work out how, one may decide to make a
+    furnace and a pickaxe and build it of stone, while the other goes to chop wood. They must talk to each
+    other and agree (stone and wood? who does what?) instead of each following its own idea.
+  - **React to David changing his mind mid-task.** While they build, he may say the spot is not nice, or point
+    somewhere else. A bot should be able to suggest ("I'll go over here"), and another to say what it will do
+    meanwhile ("I'll stay here and chop wood, tell me when you are ready").
+  - **Own subgoals found on the way.** Sent to get lava in a bucket, a bot finds diamonds: it may mine them
+    "while I'm here" and save a future goal for itself (make a chestplate), without dropping the lava task.
+  Observed again at 21:23: one bot made about 30 doors, forgot it was making doors, and built a house; the
+  other came and built its own house. David had said HE would make the house, and they forgot about him.
+  Communication between them is very bad.
 - **T26 Use what is already there (nearby items and materials).** David had left a pile of dark oak wood right in
   front of them; they went off for oak wood instead and did not see it. He put wood down and they went elsewhere.
   Before gathering, check inventory and nearby dropped items / placed blocks / chests, and use any wood type that
@@ -397,12 +412,14 @@ Recorded only, to fix later, one item at a time, verified by David in game.
 - **T32 Crafting errors and losing the plan.** In game: `Invalid item type blanks` (probably `planks`) and
   `craftRecipe` `num` `must be in 1 to 9007199254740991, but was given 0`. Builder logs show
   `craft oak_planks x0` when it had no logs. Afterwards beto lost track of what it wanted: it made about seven
-  doors and a pile of planks that were not part of the house. Do not craft with count 0 or an invalid item name,
+  doors and a pile of planks that were not part of the house. Later David counted about 30 doors; it forgot
+  it was making doors and built a house. Do not craft with count 0 or an invalid item name,
   and do not craft extras (doors, furnace) that the task does not need.
 - **T33 Real coordination between bots on a shared task.** Told to make a house and help him, they did not
   coordinate. Beto ran out of wood and stood still while andy went to get more. Andy came back, did not notice
   the house beto had built, and built a different house somewhere else. Bots should share one goal and one site,
-  see what the other already built, and split the work. Except when the situation calls for separate work:
+  see what the other already built, and split the work. They must also keep David's own role: he said he
+  would make the house, and they forgot about him and each built their own. Except when the situation calls for separate work:
   not every case is the same. Builds on T06.
 - **T34 Long-term memory and personality, cheap in tokens.** Persistent memory is still weak (T13 keeps only the
   last 10 lines and last goal). It should let bots keep goals, places, what was built, and preferences over time
@@ -411,6 +428,12 @@ Recorded only, to fix later, one item at a time, verified by David in game.
 - **T23 (add to the end, as already noted)** Global chat: sometimes both bots answer when it is obvious who David
   is talking to (e.g. `quieres madera` and `dale terminala` were answered by both). Refine who a message is for
   from context (who he just gave items to, who he is looking at, who is doing the task), not only from names.
+
+## Final challenge — beat the Ender Dragon (David, 2026-12-16 21:23) — `PENDING`, at the very end
+
+Send beto and andy to beat the Ender Dragon, by themselves, starting from scratch. See whether they can do it,
+measure how many tokens it costs, and use that to evaluate coordination and everything above. Give them a hand
+so the run does not burn an enormous number of tokens (keep decisions cheap). Only after the steps above.
 
 Removed: the old Step 10 (final 15-minute independent evaluation). David said on 2026-12-16 that it was for
 something else and is no longer needed; we verify step by step.
@@ -422,6 +445,7 @@ something else and is no longer needed; we verify step by step.
 (Exact observations per step, newest last.)
 
 - 2026-12-16 21:00–21:17 UTC-5, David in game, andy + beto, develop dd164a5: dance and wander OK. Failures recorded as T24–T34 and T23 note in Step 10: multi-part orders forgotten, ambiguous house/materials task abandoned or turned into an unrequested house, nearby dark oak ignored, stick instead of axe, too much talk, items given not noticed, idle standing, wander radius 50 error, craft num 0 / invalid item, extra doors, bots not coordinating (second house).
+- 2026-12-16 21:23 UTC-5, David: the ambiguous-thinking module (T25) is not one step and must be designed carefully (changing task, negotiation, own subgoals). About 30 doors crafted. Communication very bad; they forgot David said he would build the house. Final challenge added: beat the Ender Dragon from scratch, measuring tokens.
 
 ## src/ changes (and why)
 
