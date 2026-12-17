@@ -105,6 +105,7 @@ const REFLEX_RULES = [
     'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
     BUILD_RULE + ' As the first action it is fine; plan true only if something else must happen after the house.',
     'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
+    'Use "Around you" when you act (T01): in water or lava get out first; with a block above you (cave, under a roof) and asked to go out/up, use goToSurface; never dig straight down under yourself.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
@@ -236,9 +237,14 @@ export class Brain {
         const p = g.position ? [g.position.x, g.position.y, g.position.z].map(v => Math.round(v)).join(',') : '?';
         const inv = Object.entries(st.inventory?.counts ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ' x' + v).join(', ') || 'empty';
         const b = this._bot(name);
+        // (T01) what the bot's own body is in and under, so the model acts on the real surroundings
+        const sur = st.surroundings ?? {};
+        const around = sur.below || sur.legs ? 'Around you: standing on ' + (sur.below ?? '?') + ', feet in ' + (sur.legs ?? '?') + ', head in ' + (sur.head ?? '?')
+            + ', ' + (sur.firstBlockAboveHead && !/^(none|air)/i.test(String(sur.firstBlockAboveHead)) ? 'above you: ' + sur.firstBlockAboveHead : 'open sky above') + '.' : '';
         return [
             'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + '/20, food ' + (g.hunger ?? g.food ?? '?') + '/20, doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
+            around,
             'Inventory: ' + inv + '.',
             b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
             this._memoryLines(name),
