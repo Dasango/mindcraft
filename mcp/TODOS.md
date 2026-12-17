@@ -218,38 +218,49 @@ Live verification:
 - A mineflayer client hits a bot; the bot's position changes measurably right after the hit.
 - Bot-vs-bot fight lasts ≥30 s with both bots moving and taking damage.
 
-## Step 7 — Visible dance, wander, idle behavior (T08, T09) — `IMPLEMENTED, awaiting David's in-game test`
+## Step 7 — Dance, wander, idle behavior (T08a, T08b, T09) — `IMPLEMENTED, awaiting David's in-game test`
 
-- **T08** Wander/dance (incl. sneak "shifting"). Old note: "No bailan (ese shifteo salvaje), ni hacen el puto wander";
-  "bailen" hoy, "perrea" mañana — by meaning, not by keyword.
-- **T09** Bot stands still while the host model thinks.
+Two separate behaviors (David, 2026-12-16), plus idle:
+- **T08a Dance** — what a player does when dancing: spam sneak/shift (crouch toggle over and over), click/swing at the
+  air, jump around. Must look like that. Old note: "No bailan (ese shifteo salvaje)"; "bailen" hoy, "perrea" mañana —
+  understood by meaning (model), not keywords.
+- **T08b Wander** — walk around casually to pass time: sometimes in circles, an occasional jump or crouch. **A wandering
+  player never breaks blocks: wander must never mine, break or place anything.** The old wander (go to one spot, then
+  another, stop) is not it.
+- **T09** The bot must not stand frozen while the model thinks.
 
-Live verification: a player watching sees crouch/uncrouch dance, real wandering, and idle life.
+Live verification: a player watching sees the crouch-spam dance with clicks and hops; a bot told to wander walks around
+continuously (circles/curves, look-arounds, a jump or crouch now and then) and no block changes; a bot turns to whoever
+talks to it at once.
 
 Built on branch `swarm/dance` (not merged, not tested in game yet):
-- `src/agent/library/moves.js` + 3 commands in `src/agent/commands/actions.js` (src/ was necessary: sneak, jump,
-  strafe and look are mineflayer control states no command exposed, and only the bot process owns the body):
-  - `!dance(seconds=15, style=mix|shift|jump|spin|sway)` — faces the nearest player; `shift` = fast crouch/uncrouch
-    with head bobbing (perreo / "shifteo"), `jump` = 3 jumps turning + arm swings, `spin` = full turn + crouch,
-    `sway` = side steps on the beat; `mix` cycles them. A real action: `!stop` / a new order ends it at once; pauses
-    the `unstuck` mode (dancing in place is not being stuck); releases every key at the end.
-  - `!wander(seconds=60, radius=10)` — walks to random spots around where it started, then pauses 1–3 times to look
-    around (sometimes at a nearby player). Replaces the old "goTo hops" job.
-  - `!glance(player_name)` — instant, not an action (like `!say`): turns the head to a player without interrupting.
+- `src/agent/library/moves.js` + 3 commands in `src/agent/commands/actions.js`. src/ was necessary: sneak, jump,
+  strafe, swing and look are mineflayer control states no command exposed, and only the bot process owns the body.
+  - **`!dance(seconds=15, style=mix|shift|jump|spin)`** (T08a) — faces the nearest player. `shift` = crouch toggled
+    every 120 ms with an arm swing every crouch and head bobbing; `jump` = hops in random directions (only where the
+    landing is safe, else on the spot) with swings and mid-air crouches; `spin` = quick turn swinging + crouch; `mix`
+    = shift, jump, shift, spin, shift, jump... Real action: `!stop` / a new order ends it; pauses the `unstuck` mode;
+    releases every key at the end. Only presses keys: breaks nothing.
+  - **`!wander(seconds=60, radius=10)`** (T08b) — loops without stopping: pathfinder strolls to spots around the
+    start (digging, towering, scaffolding and parkour **off**), free walking in small circles or lazy curves (walk keys +
+    turning; steps up 1 block, turns away from walls, 2+ block drops, water and lava), short look-arounds (sometimes at
+    a player); between segments sometimes a jump or a few crouches. Goes back toward the start when past the radius.
+  - `!glance(player_name)` (T09) — instant, not an action (like `!say`): turns the head without interrupting.
 - `mcp/brain.js`: dance and wander are in the model's command list; one rule line says dancing in any language/slang
-  (perreo/twerk/shifting) is `dance` (style `shift` for perreo), walking around/exploring is `wander`. The model still
-  decides — no keyword path. **T09:** as soon as a message (or a hit by a player) arrives, the bot glances at the
-  speaker *before* the model answers, so it reacts in ~0.2 s instead of standing frozen for ~1.5 s; the first action then
-  follows as before. `glance` is hidden from the model's list.
+  (perreo/twerk/shifting) is `dance` (style `shift` for perreo) and casual walking around / passing time is `wander`,
+  a different thing. The model decides — no keyword path. **T09:** when a message (or a hit by a player) arrives the bot
+  glances at the speaker *before* the model answers, then the first action follows as before. `glance` is hidden from
+  the model's list.
 - `mcp/bridge.js` / `mcp/server.js`: the `dance` (new `style` param) and `wander` MCP tools and the idle-wander timer
-  now run the bot-side commands.
-- Idle life: Mindcraft's own `idle_staring` mode (on by default, not overridden by mcp) already makes an idle bot look at
-  nearby entities; `set_idle_wander` makes it stroll with `!wander` when idle.
-- Unit tests `mcp/tests/unit/moves.test.js` (fake bot: sneak toggles, interrupt, glance-before-model). Not in-game proof.
+  run the bot-side commands.
+- Idle life: Mindcraft's own `idle_staring` mode (on by default, not overridden by mcp) makes an idle bot look at nearby
+  entities; `set_idle_wander` makes it wander when idle.
+- Unit tests `mcp/tests/unit/moves.test.js` (fake bot: crouch spam + swings, interrupt, circle walking with keys, never
+  digs/places, step-up/wall/drop/lava detection, glance before the model call). Not in-game proof.
 
-Known gaps: `sway` side steps can step off a 1-block ledge; while the bot is following/walking, the pathfinder overrides
-the glance; whether other players see the fast sneak toggles smoothly at 140 ms is unmeasured; the idle bot does not
-walk on its own unless `set_idle_wander` is on (by design, so it does not wander off while waiting for an order).
+Known gaps: whether other players see the 120 ms crouch toggles smoothly is unmeasured; free circle walking checks only
+the block straight ahead (it can brush a corner); while following/walking the pathfinder overrides the glance; an idle
+bot does not walk on its own unless `set_idle_wander` is on (by design).
 
 ## Step 8 — Block-by-block building (T18) — `PENDING`
 
