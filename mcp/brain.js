@@ -147,8 +147,47 @@ export class Brain {
         return this.status();
     }
 
-    _bot(name) { return (this.bots[name] ??= { gen: 0, history: [], plan: null, current: null }); }
-    _remember(name, line) { const b = this._bot(name); b.history.push(line); if (b.history.length > 10) b.history.splice(0, b.history.length - 10); }
+    _bot(name) {
+        if (this.bots[name]) return this.bots[name];
+        const b = (this.bots[name] = { gen: 0, history: [], plan: null, current: null, last_goal: null, saved: null });
+        // (T13) per-bot persistence: what this bot said/heard and was doing comes back after a restart / another day
+        const saved = this._loadSaved(name);
+        if (saved) { b.history = saved.history; b.last_goal = saved.last_goal; b.saved = saved; }
+        return b;
+    }
+    _remember(name, line) {
+        const b = this._bot(name); b.history.push(line);
+        if (b.history.length > 10) b.history.splice(0, b.history.length - 10);
+        this._persist(name);
+    }
+    _loadSaved(name) {
+        try {
+            const rec = this.bridge.store?.get?.(name);
+            return rec ? restoreBrainMemory(rec) : null;
+        } catch { return null; }
+    }
+    _persist(name) {
+        const store = this.bridge.store;
+        if (!store?.setMeta) return;
+        this._persist_timers ??= {};
+        clearTimeout(this._persist_timers[name]);
+        const t = this._persist_timers[name] = setTimeout(() => {
+            try {
+                const b = this.bots[name];
+                if (b) store.setMeta(name, 'brain', { history: b.history.slice(-10), last_goal: b.plan?.goal ?? b.last_goal ?? null, saved_at: new Date().toISOString() });
+            } catch (e) { this.log('persist failed for', name, e?.message ?? e); }
+        }, this.persist_delay_ms ?? 1000);
+        t.unref?.();
+    }
+    _memoryLines(name) {
+        const s = this._bot(name).saved;
+        if (!s) return '';
+        const out = [];
+        if (s.personality) out.push('Your personality: ' + String(s.personality).slice(0, 200));
+        if (s.notes.length) out.push('Things you remember: ' + s.notes.join(' | '));
+        if (s.last_goal && !this._bot(name).plan) out.push('Last session you were working on: ' + s.last_goal + ' (only resume if a player asks).');
+        return out.join('\n');
+    }
 
     async _commands(agent) {
         if (this._spec) return this._spec;
@@ -168,6 +207,7 @@ export class Brain {
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             'Inventory: ' + inv + '.',
             b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
+            this._memoryLines(name),
             this._worldEventsLine(),
             'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
             extra,
@@ -364,6 +404,17 @@ export function chatGate(recent, name, msg, now = Date.now()) {
     if (recent.filter(r => r.name === name && now - r.t < 6000).length >= 3) return { ok: false, reason: 'flood' };
     recent.push({ name, norm, t: now });
     return { ok: true };
+}
+
+// (T13) The brain's slice of a BotStore record: recent lines, last goal, personality, notes.
+export function restoreBrainMemory(rec) {
+    const m = rec?.meta?.brain ?? {};
+    return {
+        history: Array.isArray(m.history) ? m.history.filter(x => typeof x === 'string').slice(-10) : [],
+        last_goal: typeof m.last_goal === 'string' ? m.last_goal : null,
+        personality: rec?.personality ?? null,
+        notes: (Array.isArray(rec?.memory) ? rec.memory : []).slice(-5).map(n => String(n?.text ?? n).slice(0, 120)),
+    };
 }
 
 export function brainFromEnv(bridge, repo_root, env = process.env, log) {
