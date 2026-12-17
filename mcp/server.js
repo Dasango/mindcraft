@@ -316,6 +316,21 @@ export function createServer(bridge, { brain = null } = {}) {
         return res.error ? err(res.error) : ok(res);
     });
 
+    register('build_house', {
+        description: 'Build a small wooden house (5x5, door, crafting table, furnace) BLOCK BY BLOCK like a player: gathers wood, crafts, places each block by hand and reads it back. No cheats, no /fill. Slow (minutes). Returns an honest report: placed / verified / missing.',
+        inputSchema: {
+            agent: agentParam,
+            player: z.string().optional().describe('Build next to this player (3 blocks east). Default: next to the bot.'),
+            wood: z.enum(['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry']).optional(),
+            furnace: z.boolean().optional(),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async (args) => {
+        const { agent, ...opts } = args ?? {};
+        const res = await bridge.buildHouse(agent, opts);
+        return res.error ? err(res.error) : ok(res);
+    });
+
     register('fill_blocks_safe', {
         description: 'fillBlocks that refuses any box containing a bot (that disconnected it before: /fill under its feet). move_out:true walks bots out and re-checks first.',
         inputSchema: {
