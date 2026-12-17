@@ -105,6 +105,7 @@ const REFLEX_RULES = [
     'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
     BUILD_RULE + ' As the first action it is fine; plan true only if something else must happen after the house.',
     'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
+    'Orders for several bots (T06): split the work with the others (see "Other bots now"): do your own part and do not duplicate what another bot already does. To ask another bot something, name it in "say": it hears you and answers.',
     'Use "Around you" when you act (T01): in water or lava get out first; with a block above you (cave, under a roof) and asked to go out/up, use goToSurface; never dig straight down under yourself.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
@@ -243,6 +244,7 @@ export class Brain {
             + ', ' + (sur.firstBlockAboveHead && !/^(none|air)/i.test(String(sur.firstBlockAboveHead)) ? 'above you: ' + sur.firstBlockAboveHead : 'open sky above') + '.' : '';
         return [
             'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + '/20, food ' + (g.hunger ?? g.food ?? '?') + '/20, doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
+            this._otherBotsLine(name),
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             around,
             'Inventory: ' + inv + '.',
@@ -252,6 +254,35 @@ export class Brain {
             'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
             extra,
         ].filter(Boolean).join('\n');
+    }
+
+    /** (T06) what the other bots are doing and last said, so an order for several bots gets split, not duplicated. */
+    _otherBotsLine(name) {
+        const others = (this.bridge.agents ?? []).filter(a => a.in_game && a.name !== name).map(a => a.name);
+        if (!others.length) return '';
+        return 'Other bots now: ' + others.map(o => {
+            const st = this.bridge.states?.[o] ?? {};
+            const ob = this.bots[o];
+            const said = ob?.history?.slice().reverse().find(l => l.startsWith('me (said): '));
+            return o + ' doing ' + (st.action?.current ?? '?') + (ob?.plan ? ' (plan: ' + ob.plan.goal + ')' : '') + (said ? ', last said "' + said.slice(11, 90) + '"' : '');
+        }).join('; ') + '.';
+    }
+
+    /** (T12) a bot that names another bot in what it says is heard by that bot, which answers through its own brain.
+     *  At most two hops (bot -> bot -> bot), and one hop per pair every 4 s, so two bots never chat in a loop. */
+    _botHear(from, msg) {
+        const depth = this._bot(from).bot_depth ?? 0;
+        if (depth >= 2) return;
+        const others = (this.bridge.agents ?? []).filter(a => a.in_game && a.name !== from).map(a => a.name);
+        for (const o of others) {
+            if (!new RegExp('(^|[^\\p{L}\\d_])' + o.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}\\d_])', 'iu').test(msg)) continue;
+            const key = 'bothear|' + from + '|' + o, now = Date.now();
+            if (now - (this._event_last[key] ?? 0) < 4000) continue;
+            this._event_last[key] = now;
+            this.log('bot-to-bot', from, '->', o, JSON.stringify(msg.slice(0, 80)));
+            setTimeout(() => this.handle(o, { kind: 'player_chat', from, text: msg, channel: 'bot', addressed: true, routed_to: [o], depth: depth + 1 })
+                .catch(e => this.log('bot-to-bot failed', e?.message ?? e)), 300);
+        }
     }
 
     async _callModel(model, system, user, { timeout_ms = 8000, max_tokens = 200 } = {}) {
@@ -282,7 +313,9 @@ export class Brain {
         const gate = chatGate(this._said ??= [], name, msg, Date.now());
         if (!gate.ok) { this.log('say dropped for', name, gate.reason, JSON.stringify(msg.slice(0, 60))); return null; }
         this._remember(name, 'me (said): ' + msg.slice(0, 120));
-        return this.bridge.runCommand(name, 'say', { message: msg.slice(0, 250) }, { timeout_ms: 5000 }).catch(() => {});
+        const sent = this.bridge.runCommand(name, 'say', { message: msg.slice(0, 250) }, { timeout_ms: 5000 }).catch(() => {});
+        this._botHear(name, msg);
+        return sent;
     }
 
     /** T09: instant head turn to a real player (not an action, does not interrupt anything). */
@@ -442,14 +475,16 @@ export class Brain {
         const t_msg = Date.now();
         const b = this._bot(name);
         const is_event = entry.channel === 'event';
-        if (!is_event) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; }
-        // a new order supersedes any plan still running; an event only does if the bot decides to act on it
-        let gen = is_event ? b.gen : ++b.gen;
-        if (!is_event) b.plan = null;
+        const is_bot = entry.channel === 'bot';   // T12: another bot spoke to this one
+        b.bot_depth = is_bot ? (entry.depth ?? 1) : 0;
+        if (!is_event && !is_bot) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; }
+        // a new order supersedes any plan still running; an event or a bot's line only does if the bot decides to act on it
+        let gen = (is_event || is_bot) ? b.gen : ++b.gen;
+        if (!is_event && !is_bot) b.plan = null;
         const spec = await this._commands(name);
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
-        const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
+        const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : is_bot ? 'the bot ' + entry.from + ' says to you (bot-to-bot chat; answer briefly or do what it asks if it makes sense; say "" if nothing to add): "' + entry.text + '"' : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
         this._glance(name, entry.from);   // T09: turn to whoever spoke/hit at once, while the model thinks
         let reflex;
         try {
@@ -463,7 +498,7 @@ export class Brain {
         if (b.gen !== gen) return;           // an even newer message arrived while thinking
         const r = reflex.data ?? {};
         const action = normalizeAction(r.action, spec, names);
-        if (is_event && action) { gen = ++b.gen; b.plan = null; }
+        if ((is_event || is_bot) && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
         this._say(name, r.say);
         const first = action ? this._fire(name, action) : null;
