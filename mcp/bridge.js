@@ -1125,6 +1125,7 @@ export class MindServerBridge {
             init_message: '',
             load_memory: false,
             render_bot_view: false, // headless: no web UI is watching an MCP-spawned bot
+            narrate_behavior: false, // (T10) no 'Picking up item!' / mode lines / 'Exiting.' in game chat; the brain speaks
         };
         const log_fd = openSync(log_path, 'w');
         const node_path = resolveBotNode(process.execPath, process.version, this.env);
@@ -1213,7 +1214,7 @@ export class MindServerBridge {
                     profile: { name: username, model: { api: 'mock' } },
                     host, port, auth: resolved.auth,
                     minecraft_version: resolved.minecraft_version ?? 'auto',
-                    load_memory: false, init_message: '', render_bot_view: false,
+                    load_memory: false, init_message: '', render_bot_view: false, narrate_behavior: false, // (T10)
                 });
                 if (created?.error) return { status: 'error', error: `create-agent for ${username} failed: ${created.error}` };
                 if (created && created.success === false)

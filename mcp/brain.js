@@ -198,6 +198,9 @@ export class Brain {
     _say(name, text) {
         const msg = String(text ?? '').trim();
         if (!msg) return null;
+        // (T10) no junk, no echoes, no floods in game chat
+        const gate = chatGate(this._said ??= [], name, msg, Date.now());
+        if (!gate.ok) { this.log('say dropped for', name, gate.reason, JSON.stringify(msg.slice(0, 60))); return null; }
         this._remember(name, 'me (said): ' + msg.slice(0, 120));
         return this.bridge.runCommand(name, 'say', { message: msg.slice(0, 250) }, { timeout_ms: 5000 }).catch(() => {});
     }
@@ -346,6 +349,23 @@ export class Brain {
 }
 
 /** Build the brain from env: on when a key is reachable, unless MINDCRAFT_BRAIN=0. */
+// (T10) What may go to game chat. recent: [{name, norm, t}] (mutated). Drops command echoes / Mindcraft junk,
+// a bot repeating itself, two bots saying the same line, and floods.
+const JUNK_RE = /^(the command has no name|exiting\.?|restarting\.?|command '.*' does not exist\.?|.* is not a command\.?|picking up item!?|.*\bcommand (failed|executed)\b.*)$/i;
+export function chatGate(recent, name, msg, now = Date.now()) {
+    const text = String(msg ?? '').trim();
+    if (!text) return { ok: false, reason: 'empty' };
+    if (/^[!\/]/.test(text)) return { ok: false, reason: 'command echo' };
+    if (JUNK_RE.test(text)) return { ok: false, reason: 'junk' };
+    const norm = text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim();
+    for (let i = recent.length - 1; i >= 0; i--) if (now - recent[i].t > 30000) recent.splice(i, 1);
+    if (recent.some(r => r.name === name && r.norm === norm && now - r.t < 15000)) return { ok: false, reason: 'repeat' };
+    if (recent.some(r => r.name !== name && r.norm === norm && now - r.t < 6000)) return { ok: false, reason: 'echo of another bot' };
+    if (recent.filter(r => r.name === name && now - r.t < 6000).length >= 3) return { ok: false, reason: 'flood' };
+    recent.push({ name, norm, t: now });
+    return { ok: true };
+}
+
 export function brainFromEnv(bridge, repo_root, env = process.env, log) {
     const apiKey = loadApiKey(repo_root, env);
     return new Brain(bridge, {
