@@ -100,10 +100,10 @@ export const actionsList = [
         // (mcp, Step 7: T08) sneak/jump/strafe/look are mineflayer control states no command exposed,
         // so a visible dance or a natural wander cannot be built from mcp/. See library/moves.js.
         name: '!dance',
-        description: 'Dance on the spot for a while, facing the nearest player: crouch/uncrouch "shifting" (perreo/twerk), jumps, spins and side steps. Style: mix (default), shift (fast crouching, perreo/twerk), jump, spin, sway.',
+        description: 'Dance like a player does, facing the nearest player: spam crouch/uncrouch ("shifting", perreo/twerk) while clicking at the air, hop around, spin. Style: mix (default), shift (crouch spam + clicks), jump (hopping around), spin. Breaks nothing.',
         params: {
             'seconds': { type: 'int', description: 'How long to dance.', domain: [2, 121], optional: true, default: 15 },
-            'style': { type: 'string', description: 'mix | shift | jump | spin | sway', optional: true, default: 'mix' },
+            'style': { type: 'string', description: 'mix | shift | jump | spin', optional: true, default: 'mix' },
         },
         perform: runAsAction(async (agent, seconds, style) => {
             await moves.dance(agent.bot, seconds, style);
@@ -111,7 +111,7 @@ export const actionsList = [
     },
     {
         name: '!wander',
-        description: 'Stroll around where you are like a player would: walk to random nearby spots, pause and look around. For exploring, wandering, walking around or killing time.',
+        description: 'Wander around casually to pass the time, like a bored player: stroll, walk in circles and curves, look around, now and then jump or crouch. Stays near where you are and never breaks or places blocks. For wandering, walking around or killing time (not for dancing).',
         params: {
             'seconds': { type: 'int', description: 'How long to wander.', domain: [5, 601], optional: true, default: 60 },
             'radius': { type: 'int', description: 'How far from the start to roam.', domain: [3, 33], optional: true, default: 10 },
