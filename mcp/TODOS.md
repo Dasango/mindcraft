@@ -122,29 +122,46 @@ Live result:
   2026-12-16** ("responden bien"). The in-chat replies used a temporary, uncommitted relay in
   `src/models/mock.js` (see Step 4).
 
-## Step 4 — Fast, cheap, persistent brain loop (T21, new) — `PENDING`
+## Step 4 — Brain loop: immediate first action, then think and refine while acting (T21) — `PENDING`
 
-- **T21** David's feedback: replies are too slow and a long-running host chat session burns his credits.
-  Bots must react within ~2 s, with a minimal per-message context, from a persistent lightweight brain
-  loop that lives in `mcp/` (not a long chat session).
-  - Fast paths with no model call for simple orders (come, follow, stop, go to X, give, collect N).
-  - Short-context model calls for the rest: last few messages + compact bot state, not the whole history.
-  - Batch messages that arrive together; one call can address both bots.
-  - A supported way for the brain to speak as a bot in game chat (today: the temporary `[[say]]` relay
-    in the mock model, uncommitted; needs a clean design — e.g. a `say` command/tool).
-  - Do not wait on command acks: fire the command and read progress from state.
+- **T21** David's definition (2026-12-16, corrected): **every message goes through a model** — never
+  hardcoded "simple orders" or keyword fast paths, because orders come in any language and can be
+  multi-step (David tested in French on purpose so nothing is test-maxed). When an order arrives:
+  1. **The first action is immediate, like a quick thought.** A fast, cheap model with a tiny context
+     (the message, the bot's name, position, nearby players/entities, a short recent history, a compact
+     command list) returns one first action + a short reply. It runs at once, without waiting for the
+     command's result. Target: first movement/command ≤ ~2 s after the message.
+  2. **Then the model keeps refining while the bot is already acting:** a planner call (same or stronger
+     model) turns the order into a multi-step plan and the loop executes it step by step, adjusting as
+     new chat or state arrives. Example: "ven aquí, sígueme, vamos a construir una casa" → the bot starts
+     walking to the player immediately, then follows, then works on the house, refining as it goes.
+  3. **A new order interrupts or replans** ("para", "stop", "arrête", or a different order).
+  4. **Fast and cheap:** small per-message context, no long chat session, model configurable. The last live
+     session took 9–12 s per reply and burned David's credits.
+  5. **Two-way:** the bots answer in game chat as themselves (a clean "say as bot" path, replacing the
+     temporary `[[say]]` relay in `src/models/mock.js`), and David never has to come to the host chat
+     to say "I wrote in Minecraft" (his original T11 wording: "debe leerse y reaccionarse desde Minecraft,
+     sin venir a este chat a avisar"; compound intents "se ejecutan en orden").
+  - Related originals: **T05** (long actions must not block: answer at once, keep acting, collect the
+    result later) and **T09** (the bot must not stand still while the AI thinks).
+  - The persistent loop lives in `mcp/`, owned by the MCP server process.
 
-Live verification: David sends 10+ mixed orders; median bot reaction (chat or movement) ≤2–3 s,
-no host chat session open, and the model cost per message stays small (log tokens per message).
+Live verification: David sends 10+ orders in Spanish, English and French — single, multi-step, and an
+interrupting "para"/"stop" — by public chat and whisper. The first visible action starts in ~2 s or less
+(measured), the reply appears in chat, multi-step orders progress step by step, "stop" stops at once,
+and the model cost per message stays small (tokens logged per call).
 
-## Step 5 — Two-way events to the brain (T22, new; with T04) — `PENDING`
+## Step 5 — Two-way events to the brain (T22; with T04, T12) — `PENDING`
 
-- **T22** When David kills or hits a bot, the brain never finds out. Push death, damage (with attacker),
-  respawn and disconnect events to the brain/host as they happen (same channel as chat), so it can react
-  ("¿por qué me matas?", come back, defend). Includes **T04** (death notification) and feeds Step 6 (T07).
+- **T22** Bilateral communication also means the game talks to the brain, not only chat: when David kills
+  or hits a bot, the brain currently never finds out. Push death, damage (with attacker), respawn and
+  disconnect events into the same brain loop as chat, as they happen, so the bots can react ("¿por qué me
+  matas?", come back, defend, flee). Includes **T04** ("si el bot muere nadie se entera" → a `bot_died`
+  event without having to ask) and **T12** attribution ("el daño queda atribuido a sus posibles fuentes");
+  feeds Step 6 (T07).
 
-Live verification: David hits a bot and kills another; within ~2 s the brain gets damage/death/respawn
-events with the right attacker and the bots react visibly.
+Live verification: David hits one bot and kills another; within ~2 s the brain gets damage/death/respawn
+events with the right attacker and the bots react visibly and say something about it.
 
 ## Step 6 — Real knockback & 30 s+ fights (T07) — `PENDING`
 
