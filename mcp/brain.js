@@ -11,7 +11,7 @@
 // Model: any OpenAI-compatible chat endpoint; default OpenRouter + a Flash-Lite class model.
 // The API key is read from env or keys.json and never logged.
 
-import { readFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import { fleeTarget } from './live.js';
 import { buildHouse as buildHouseByHand, summarize as summarizeBuild } from './builder.js';
@@ -104,6 +104,7 @@ const REFLEX_RULES = [
     'Never attack a player unless asked (being asked for a fight, "pégame", "attack me" counts). Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
     'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
     BUILD_RULE + ' As the first action it is fine; plan true only if something else must happen after the house.',
+    'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
@@ -120,6 +121,8 @@ const PLANNER_RULES = [
     BUILD_RULE,
     'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
     'This is a game: fights and PVP ordered by a player are normal play; plan them, never refuse.',
+    'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
+    'Counts are exact: if the order names a number ("bring 2 logs", "collect 5", "dame 3"), the order is done only when "Inventory change since the order" shows exactly that (or the items were given exactly). Until then set "continue": true and fix it; never say it is done before. Give exactly the asked amount, not more.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
     'Commands:',
@@ -140,17 +143,28 @@ export class Brain {
         this.cost = { calls: 0, usd: 0, prompt_tokens: 0, completion_tokens: 0 };
         this._spec = null;
         this._no_reasoning_flag = new Set();
-        this._onChat = (entry) => { if (this.enabled) this.onPlayerChat(entry).catch(e => this.log('chat error', e?.message ?? e)); };
+        this.lease_file = options.leaseFile ?? null; // (T19) one brain answers, however many MCP instances are attached
+        this._onChat = (entry) => { if (this.enabled && this.holdsLease()) this.onPlayerChat(entry).catch(e => this.log('chat error', e?.message ?? e)); };
         bridge.chat_listeners.push(this._onChat);
         this.world_events = [];  // recent game events of every bot: {t, agent, text}
         this._event_last = {};
         this._last_player_text = '';
-        this._onEvent = (ev) => { try { this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
+        this._onEvent = (ev) => { try { if (this.holdsLease()) this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
         bridge.event_listeners?.push(this._onEvent);
+    }
+
+    /** (T19) True if this process is the one brain that reacts. A lease file with a heartbeat; stale after 10 s. */
+    holdsLease(now = Date.now()) {
+        if (!this.lease_file) return true;
+        const r = takeLease(this.lease_file, process.pid, now, this.lease_stale_ms ?? 10000);
+        if (r.held !== this._lease_held) { this._lease_held = r.held; this.log(r.held ? 'brain lease taken: this instance answers chat' : 'brain lease held by pid ' + r.holder + ': this instance only observes'); }
+        if (r.held && !this._lease_timer) { this._lease_timer = setInterval(() => { try { takeLease(this.lease_file, process.pid, Date.now(), this.lease_stale_ms ?? 10000); } catch { /* ignore */ } }, 3000); this._lease_timer.unref?.(); }
+        return r.held;
     }
 
     status() {
         return {
+            lease: this.lease_file ? { file: this.lease_file, held_by_me: !!this._lease_held } : null,
             enabled: this.enabled, has_api_key: !!this.api_key, endpoint: this.endpoint,
             reflex_model: this.reflex_model, planner_model: this.planner_model, cost: this.cost,
             bots: Object.fromEntries(Object.entries(this.bots).map(([n, b]) => [n, { plan: b.plan, recent: b.history.slice(-6) }])),
@@ -165,8 +179,47 @@ export class Brain {
         return this.status();
     }
 
-    _bot(name) { return (this.bots[name] ??= { gen: 0, history: [], plan: null, current: null }); }
-    _remember(name, line) { const b = this._bot(name); b.history.push(line); if (b.history.length > 10) b.history.splice(0, b.history.length - 10); }
+    _bot(name) {
+        if (this.bots[name]) return this.bots[name];
+        const b = (this.bots[name] = { gen: 0, history: [], plan: null, current: null, last_goal: null, saved: null });
+        // (T13) per-bot persistence: what this bot said/heard and was doing comes back after a restart / another day
+        const saved = this._loadSaved(name);
+        if (saved) { b.history = saved.history; b.last_goal = saved.last_goal; b.saved = saved; }
+        return b;
+    }
+    _remember(name, line) {
+        const b = this._bot(name); b.history.push(line);
+        if (b.history.length > 10) b.history.splice(0, b.history.length - 10);
+        this._persist(name);
+    }
+    _loadSaved(name) {
+        try {
+            const rec = this.bridge.store?.get?.(name);
+            return rec ? restoreBrainMemory(rec) : null;
+        } catch { return null; }
+    }
+    _persist(name) {
+        const store = this.bridge.store;
+        if (!store?.setMeta) return;
+        this._persist_timers ??= {};
+        clearTimeout(this._persist_timers[name]);
+        const t = this._persist_timers[name] = setTimeout(() => {
+            try {
+                const b = this.bots[name];
+                if (b) store.setMeta(name, 'brain', { history: b.history.slice(-10), last_goal: b.plan?.goal ?? b.last_goal ?? null, saved_at: new Date().toISOString() });
+            } catch (e) { this.log('persist failed for', name, e?.message ?? e); }
+        }, this.persist_delay_ms ?? 1000);
+        t.unref?.();
+    }
+    _memoryLines(name) {
+        const s = this._bot(name).saved;
+        if (!s) return '';
+        const out = [];
+        if (s.personality) out.push('Your personality: ' + String(s.personality).slice(0, 200));
+        if (s.notes.length) out.push('Things you remember: ' + s.notes.join(' | '));
+        if (s.last_goal && !this._bot(name).plan) out.push('Last session you were working on: ' + s.last_goal + ' (only resume if a player asks).');
+        return out.join('\n');
+    }
 
     async _commands(agent) {
         if (!this._spec) {
@@ -184,10 +237,11 @@ export class Brain {
         const inv = Object.entries(st.inventory?.counts ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ' x' + v).join(', ') || 'empty';
         const b = this._bot(name);
         return [
-            'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + ', doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
+            'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + '/20, food ' + (g.hunger ?? g.food ?? '?') + '/20, doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             'Inventory: ' + inv + '.',
             b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
+            this._memoryLines(name),
             this._worldEventsLine(),
             'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
             extra,
@@ -218,6 +272,9 @@ export class Brain {
     _say(name, text) {
         const msg = String(text ?? '').trim();
         if (!msg) return null;
+        // (T10) no junk, no echoes, no floods in game chat
+        const gate = chatGate(this._said ??= [], name, msg, Date.now());
+        if (!gate.ok) { this.log('say dropped for', name, gate.reason, JSON.stringify(msg.slice(0, 60))); return null; }
         this._remember(name, 'me (said): ' + msg.slice(0, 120));
         return this.bridge.runCommand(name, 'say', { message: msg.slice(0, 250) }, { timeout_ms: 5000 }).catch(() => {});
     }
@@ -277,6 +334,8 @@ export class Brain {
             })
             .catch(e => { rec.done = true; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
         b.current = p;
+        this._survival(name, true);
+        p.then(() => { if (b.current === p) this._survival(name, false); });
         return p;
     }
 
@@ -296,6 +355,24 @@ export class Brain {
         const to = fleeTarget(d.at, d.from, 5);
         this.log('dodge', name, 'from', d.by, '->', [to.x, to.y, to.z].join(','));
         this._fire(name, { name: 'goTo', params: { target: { block_loc: [to.x, to.y, to.z] }, closeness: 2 } }, 10000);
+    }
+
+    // (T15) Flee-from-mobs (cowardice) only while the bot has nothing to do: an order is never pulled away by it.
+    // self_preservation (lava, fire, drowning, low health), self_defense and auto-eat stay as they are.
+    _survival(name, busy) {
+        const b = this._bot(name);
+        clearTimeout(b.idle_timer);
+        if (busy) {
+            if (b.coward) { b.coward = false; this.bridge.setMode?.(name, 'cowardice', false)?.catch?.(() => {}); }
+            return;
+        }
+        b.idle_timer = setTimeout(() => {
+            if (b.coward || this.survival_idle === false) return;
+            if (b.plan) { this._survival(name, false); return; } // still planning: look again later
+            b.coward = true;
+            this.bridge.setMode?.(name, 'cowardice', true)?.catch?.(() => {});
+        }, this.idle_flee_ms ?? 15000);
+        b.idle_timer.unref?.();
     }
 
     /** One player message (already routed by the bridge): every routed bot thinks for itself, in parallel. */
@@ -394,10 +471,15 @@ export class Brain {
         const b = this._bot(name);
         const order = entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): "' + entry.text + '"';
         let progress = [];
+        // (T17) inventory at the order: every later round sees the real item delta, not the model's belief
+        const inv0 = { ...(this.bridge.states?.[name]?.inventory?.counts ?? {}) };
+        const deltaNow = () => inventoryDelta(inv0, this.bridge.states?.[name]?.inventory?.counts ?? {});
+        let verified = false;
         for (let round = 0; round < 4; round++) {
             if (b.gen !== gen) return;
             const extra = 'Order: ' + order + '\nFirst action already started: ' + (first_action ? first_action.name + ' ' + JSON.stringify(first_action.params) : 'none')
-                + (progress.length ? '\nProgress so far:\n- ' + progress.join('\n- ') : '');
+                + (progress.length ? '\nProgress so far:\n- ' + progress.join('\n- ') + '\nInventory change since the order (measured): ' + deltaLine(deltaNow()) : '')
+                + (verified ? '\nVERIFY: the steps above finished. If the order is fully done exactly as asked (counts!), return {"goal": ..., "steps": [], "continue": false}. Otherwise plan the fix.' : '');
             let plan;
             try {
                 plan = (await this._callModel(this.planner_model, PLANNER_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, extra), { timeout_ms: 15000, max_tokens: 700 })).data;
@@ -423,17 +505,76 @@ export class Brain {
                 progress.push(action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 160));
                 if (res.error && !res.timed_out) { failed = true; break; }
             }
-            if (!failed && !plan.continue) { b.plan = null; return; }
+            // (T17) one check round after item work: the planner sees the measured delta before it may stop
+            const item_work = [first_action?.name ?? '', ...progress].some(p => /^(collect|give|craft|smelt|discard|consume|put|take|equip)/i.test(p));
+            if (!failed && !plan.continue && item_work && !verified) {
+                verified = true;
+                await new Promise(r => setTimeout(r, 1200)); // let the inventory state catch up
+                continue;
+            }
+            if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; return; }
         }
         b.plan = null;
     }
 }
 
+// (T10) What may go to game chat. recent: [{name, norm, t}] (mutated). Drops command echoes / Mindcraft junk,
+// a bot repeating itself, two bots saying the same line, and floods.
+const JUNK_RE = /^(the command has no name|exiting\.?|restarting\.?|command '.*' does not exist\.?|.* is not a command\.?|picking up item!?|.*\bcommand (failed|executed)\b.*)$/i;
+export function chatGate(recent, name, msg, now = Date.now()) {
+    const text = String(msg ?? '').trim();
+    if (!text) return { ok: false, reason: 'empty' };
+    if (/^[!\/]/.test(text)) return { ok: false, reason: 'command echo' };
+    if (JUNK_RE.test(text)) return { ok: false, reason: 'junk' };
+    const norm = text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim();
+    for (let i = recent.length - 1; i >= 0; i--) if (now - recent[i].t > 30000) recent.splice(i, 1);
+    if (recent.some(r => r.name === name && r.norm === norm && now - r.t < 15000)) return { ok: false, reason: 'repeat' };
+    if (recent.some(r => r.name !== name && r.norm === norm && now - r.t < 6000)) return { ok: false, reason: 'echo of another bot' };
+    if (recent.filter(r => r.name === name && now - r.t < 6000).length >= 3) return { ok: false, reason: 'flood' };
+    recent.push({ name, norm, t: now });
+    return { ok: true };
+}
+
+// (T13) The brain's slice of a BotStore record: recent lines, last goal, personality, notes.
+export function restoreBrainMemory(rec) {
+    const m = rec?.meta?.brain ?? {};
+    return {
+        history: Array.isArray(m.history) ? m.history.filter(x => typeof x === 'string').slice(-10) : [],
+        last_goal: typeof m.last_goal === 'string' ? m.last_goal : null,
+        personality: rec?.personality ?? null,
+        notes: (Array.isArray(rec?.memory) ? rec.memory : []).slice(-5).map(n => String(n?.text ?? n).slice(0, 120)),
+    };
+}
+
+// (T17) Item count changes between two inventory snapshots ({item: count}), as data and as a line for the model.
+export function inventoryDelta(before = {}, after = {}) {
+    const out = {};
+    for (const k of new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])) {
+        const d = (Number(after?.[k]) || 0) - (Number(before?.[k]) || 0);
+        if (d) out[k] = d;
+    }
+    return out;
+}
+export function deltaLine(delta) {
+    const e = Object.entries(delta ?? {});
+    return e.length ? e.map(([k, v]) => k + ' ' + (v > 0 ? '+' : '') + v).join(', ') : 'no change';
+}
+
 /** Build the brain from env: on when a key is reachable, unless MINDCRAFT_BRAIN=0. */
+// (T19) Takes or renews the lease for pid unless another pid renewed it within stale_ms.
+export function takeLease(file, pid, now = Date.now(), stale_ms = 10000) {
+    let cur = null;
+    try { cur = JSON.parse(readFileSync(file, 'utf8')); } catch { cur = null; }
+    if (cur && cur.pid !== pid && now - Number(cur.at) < stale_ms) return { held: false, holder: cur.pid };
+    try { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ pid, at: now })); } catch { return { held: true, holder: pid, unwritable: true }; }
+    return { held: true, holder: pid };
+}
+
 export function brainFromEnv(bridge, repo_root, env = process.env, log) {
     const apiKey = loadApiKey(repo_root, env);
     return new Brain(bridge, {
         apiKey, log,
+        leaseFile: env.MINDCRAFT_BRAIN_LEASE === '0' ? null : path.join(repo_root, 'mcp', 'data', 'brain-lease.json'),
         enabled: env.MINDCRAFT_BRAIN !== '0',
         endpoint: env.MINDCRAFT_BRAIN_ENDPOINT || DEFAULT_ENDPOINT,
         reflexModel: env.MINDCRAFT_BRAIN_MODEL || DEFAULT_REFLEX_MODEL,

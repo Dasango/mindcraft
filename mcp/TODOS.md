@@ -201,7 +201,7 @@ bastante bien"). Known gaps: on a hit the bot only talks — it stands still, do
 (→ Step 6); a public order right after a hit on one bot is still answered by both (→ T23); after a kill it
 sometimes answers with a generic "I don't want to fight" instead of a complaint about being killed (polish).
 
-## Step 6 — Real knockback & 30 s+ fights (T07, T14) — `PENDING`
+## Step 6 — Real knockback & 30 s+ fights (T07, T14) — `IMPLEMENTED, David: "bastante bien" (not committed on develop)`
 
 - **T07** Fights bot-vs-bot and against any target; visible knockback.
 - David's feedback after Step 5 (2026-12-16, in game): "le pego y se queda ahí quieto y no me ve y no hace
@@ -217,6 +217,32 @@ sometimes answers with a generic "I don't want to fight" instead of a complaint 
 Live verification:
 - A mineflayer client hits a bot; the bot's position changes measurably right after the hit.
 - Bot-vs-bot fight lasts ≥30 s with both bots moving and taking damage.
+
+Root causes found (measured live, 2026-12-16): (1) mineflayer divided the server's knockback velocity by 8000 a second
+time (node-minecraft-protocol already gives blocks/tick) → a hit moved a bot 0.00 blocks, even a plain mineflayer
+client; (2) the refusals were the brain prompt ("¡Ni loco! No voy a pegarte"), and `attack {entity_type:"beto"}` was
+not a player target; (3) Mindcraft's `unstuck` mode took a fight in one spot for being stuck and walked the bot out at ~21 s.
+
+What changed: `src/utils/mcdata.js` real velocity on the bot's own body; `src/agent/agent.js` hurt line carries bot and
+attacker positions; `mcp/brain.js` instant dodge without a model (run ~5 blocks straight away from a player/bot
+attacker, not while fighting), fight-friendly prompt ("never refuse"), bot names as entity types → player, no per-hit
+reaction calls during a fight, `unstuck` off while an attack runs.
+
+Live result (20:33–20:38 UTC-5, temporary player `tester_dv`): knockback 0.40 blocks at 116 ms, 0.62 at 242 ms, then the
+dodge to ~3 blocks by 0.75 s (before: 0.00); "andy, attack me" → first hit 1.55 s, 58 hits in 35.5 s, stops 1.3 s after
+"andy stop"; "andy y beto peleen entre ustedes" → mutual hits every ~0.8 s for 50 s+, both stop on "ya paren".
+**David in game, 2026-12-16: "parece que está bastante bien"** — on branch `swarm/combined`, not yet committed on develop.
+Known gaps: bare-fist bot-vs-bot never ends (regen at full food outpaces 1-damage hits); little movement in bot-vs-bot.
+
+Refinements David asked for (later — "epic fights" at the end of the roadmap):
+- **T07a** The brain must see its own bot's health and what is near it (items on the ground, weapons). David threw swords
+  on the ground and said "fight": they fought bare-handed instead of picking them up first (later one picked one up by
+  chance). Pick up nearby weapons/useful items before a fight, equip the best weapon (overlaps T14).
+- **T07b** A lightweight, semi-continuous "system thinking process": a cheap model call only when something happens near
+  the bot (items dropped nearby, things it hears, players/mobs approaching), so it reacts without being spoken to.
+  Builds on T09/T21/T22.
+- **T07c** Fights are decent but a bit dumb: at low health Mindcraft's self_preservation says "I'm dying" and both bots run
+  away. Sometimes they should risk it and keep fighting (e.g. a per-fight courage, or fleeing only when clearly losing).
 
 ## Step 7 — Dance, wander, idle behavior (T08a, T08b, T09) — `IMPLEMENTED, awaiting David's in-game test`
 
@@ -287,8 +313,28 @@ Implementation (2026-12-16, branch swarm/build, NOT tested in game yet — unit 
   ~22 logs + 8 stone (several minutes); the furnace is skipped (and reported) if no stone is reachable; with 2 bots
   both may start building (T23) — test with one bot named.
 
-## Step 9 — Remaining polish — `PENDING`
+## Step 9 — Remaining polish — `IN_PROGRESS`
 
+Swarm worker, branch `swarm/polish` (2026-12-16, 20:32–21:15 UTC-5). Unit-tested only (`mcp/tests/unit/polish*.test.js`);
+**nothing below has been seen in game yet** — each is `IMPLEMENTED, awaiting David's in-game test`:
+- **T10** `18f018d` — MCP bots start with `narrate_behavior: false` (no "Picking up item!", mode lines, "Exiting."/"Restarting.");
+  brain chat gate drops junk ("The command has no name", "... is not a command"), lines starting with `!`/`/`, a bot repeating
+  itself within 15 s, a second bot saying the same line within 6 s, and more than 3 lines per bot in 6 s.
+- **T13** `339ce89` — brain memory per bot in `mcp/data/bots/<name>.json` (`meta.brain`): last 10 lines, last goal; after a
+  restart these plus personality and notes go back into the model context. A last goal is context only, never auto-resumed.
+- **T17** `2968685` — planner sees the measured inventory delta since the order each round, must not stop before a named count
+  is met, and gets one VERIFY round after item work; the finished goal + real delta goes into memory.
+- **T15** `e95858d` — cowardice (flee from mobs) on only after 15 s idle, off the moment any action fires; health/food in context;
+  survival rule (keep the order, step away only at health <= 6, never path through lava). Gap: Mindcraft's own
+  `self_preservation` still interrupts for lava/fire/drowning/low health (on purpose) and may still flee some enemies at night.
+- **T03** `6c22c4a` — readable disconnect reasons (LAN closed, timeout, kicked by operator, duplicate name, invalid movement,
+  port not open...), given to the bot that actually left (was: first spawned bot, twice, or "see bot log"). "No lost actions" not done.
+- **T19** `fecad1b` — `mcp/data/running.json` lets a second MCP instance tail the running bots' log (new lines only); server connects
+  at startup and every 5 s; brain lease `mcp/data/brain-lease.json` so only one instance answers chat (takeover after 10 s).
+- **T02** `e6fea49` — every `fillBlocks` (brain, dynamic tools, run_command) goes through the bot-in-box guard with move_out;
+  occupancy uses the body (±0.3 wide, 1.8 tall).
+
+Still open in Step 9:
 Each verified live on its own:
 - **T01** Vision/surface awareness actually used for acting.
 - **T02** `fillBlocks` must not disconnect the bot.
@@ -335,7 +381,10 @@ If it fails: honest write-up here, nothing marked done.
 - Step 8: `src/agent/commands/actions.js` — `!placeBlockAt(type,x,y,z)`: places one block at exact coordinates
   from the inventory (`skills.placeBlock(..., dontCheat=true)`); "air" breaks it. No existing command could place at
   coordinates (`!placeHere` = own feet, `!fillBlocks` = /fill), so block-by-block building from `mcp/` was impossible.
+- Step 9 (T10, swarm/polish): `src/agent/agent.js` — `cleanKill` says "Exiting."/"Restarting." only when `narrate_behavior` is on
+  (MCP bots run with it off). The line is printed by the agent process itself on exit; nothing in `mcp/` can stop it.
 - Step 5: `src/agent/agent.js` — `game-event hurt <attacker>` / `game-event respawn` log lines. Who hit the bot
   is only known inside the agent process (mineflayer `damage_event` source); nothing printed or emitted it.
 - From earlier work (pre-roadmap): `src/agent/agent.js` — MCP-issued commands do not announce
   themselves / echo results in game chat. `src/process/agent_process.js` — `windowsHide: true`.
+- Step 6 (T07): `src/utils/mcdata.js` — after login, sets the real knockback velocity on the bot's own body (mineflayer divided it by 8000 twice; only the bot process can fix its own physics). `src/agent/agent.js` — the hurt line also carries the bot's and the attacker's positions (the MCP has no other way to know where a human attacker stands).

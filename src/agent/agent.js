@@ -729,7 +729,8 @@ export class Agent {
 
     cleanKill(msg='Killing agent process...', code=1) {
         this.history.add('system', msg);
-        this.bot.chat(code > 1 ? 'Restarting.': 'Exiting.');
+        // (T10) an MCP-driven bot runs with narrate_behavior off: no "Exiting." / "Restarting." in game chat
+        if (settings.narrate_behavior !== false) this.bot.chat(code > 1 ? 'Restarting.': 'Exiting.');
         this.history.save();
         process.exit(code);
     }

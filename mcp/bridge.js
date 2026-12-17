@@ -7,7 +7,7 @@
 // Existing repo code is only imported, never modified.
 
 import { spawn, execSync } from 'child_process';
-import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
+import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -15,7 +15,7 @@ import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
 import { buildHouse as buildHouseByHand } from './builder.js';
 import {
-    parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, healthTransition,
+    parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition,
     parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
     scanBandHeight, wanderTarget, fleeTarget,
 } from './live.js';
@@ -216,8 +216,15 @@ export class MindServerBridge {
             const next = Array.isArray(agents) ? agents : [];
             for (const a of this.agents) {
                 const now_a = next.find(x => x.name === a.name);
-                if (a.in_game && now_a && !now_a.in_game)
-                    this._pushEvent('bot_disconnected', a.name, { detail: 'left the game (see bot log for reason)' });
+                if (a.in_game && (!now_a || !now_a.in_game)) {
+                    // (T03) the reason comes from the agent's log line; this status update knows WHICH bot left
+                    // the log line may still be on its way: give it a moment (the log is polled)
+                    const t = setTimeout(() => {
+                        const why = this._takeDisconnectReason();
+                        this._pushEvent('bot_disconnected', a.name, why ? { detail: why.reason, raw: why.raw } : { detail: 'left the game (no reason in the log)' });
+                    }, this.disconnect_wait_ms ?? 2500);
+                    t.unref?.();
+                }
             }
             this.agents = next;
         });
@@ -270,7 +277,7 @@ export class MindServerBridge {
                 reject(err instanceof Error ? err : new Error(String(err)));
             };
             const timer = setTimeout(() => fail(new Error(`MindServer on port ${this.mindserver_port} did not answer within ${timeout_ms}ms`)), timeout_ms);
-            socket.on('connect', () => { clearTimeout(timer); resolve(); });
+            socket.on('connect', () => { clearTimeout(timer); try { this.attachRunningLog(); } catch { /* chat tail is best effort */ } resolve(); });
             socket.on('connect_error', (err) => { if (!socket.connected) fail(err); });
         });
         return socket;
@@ -360,7 +367,13 @@ export class MindServerBridge {
      * so no model and no command string parsing are involved anywhere.
      * Resolves when the command finishes; long actions (collecting, crafting) take a while.
      */
-    async runCommand(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS } = {}) {
+    async runCommand(agent_name, name, params = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS, _fill_checked = false } = {}) {
+        // (T02) a raw fillBlocks over a bot disconnects it. Every fillBlocks (brain plan, dynamic tool, host)
+        // goes through the guard, which walks bots out of the box first or refuses.
+        if (name === 'fillBlocks' && !_fill_checked) {
+            const r = await this.fillBlocksSafe(agent_name ?? this.defaultAgentName(), params, { move_out: true });
+            return { result: r.result ?? null, error: r.error ?? null };
+        }
         // An invalid command makes the bot announce its validation error in open game chat
         // ("The command has no name" spam). Refuse invalid commands here; emit nothing.
         if (typeof name !== 'string' || !name.trim())
@@ -395,6 +408,55 @@ export class MindServerBridge {
         const name = agent_name ?? this.defaultAgentName();
         if (!(await this._ensureConnected(3000))) return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         return await this._emitAck('set-mode', 5000, name, mode_name, !!on);
+    }
+
+    // (T03) A reason line names no bot. Keep it briefly: the agents-status update that follows says which bot
+    // left and takes it. If none comes (MindServer gone too), report it on its own after 4 s.
+    _noteDisconnectReason(text) {
+        const why = explainDisconnect(text);
+        const prev = this._pending_disconnect;
+        // Mindcraft prints two lines per disconnect ("Disconnected: <raw>" then "[LoginGuard] <msg>"): keep the most specific
+        if (prev && Date.now() - prev.at < 3000) { if (/^disconnected: /.test(prev.reason) && !/^disconnected: /.test(why.reason)) prev.reason = why.reason; return; }
+        const p = this._pending_disconnect = { ...why, at: Date.now() };
+        const t = setTimeout(() => {
+            if (this._pending_disconnect !== p) return;
+            this._pending_disconnect = null;
+            const left = this.agents.filter(a => !a.in_game).map(a => a.name);
+            this._pushEvent('bot_disconnected', left.length === 1 ? left[0] : (this._spawned_username ?? this.defaultAgentName()), { detail: p.reason, raw: p.raw, attribution: left.length === 1 ? 'status' : 'guess' });
+        }, this.disconnect_orphan_ms ?? 6000);
+        t.unref?.();
+    }
+    _takeDisconnectReason() {
+        const p = this._pending_disconnect;
+        if (!p || Date.now() - p.at > 15000) return null;
+        this._pending_disconnect = null;
+        return p;
+    }
+
+    // (T19) A second MCP instance (another host, or this one restarted) has not spawned main.js, so it does not
+    // know which log file to tail for chat / game events. The instance that spawns writes it next to the store.
+    _runningInfoPath() { return this.store?.dir ? path.join(path.dirname(this.store.dir), 'running.json') : null; }
+    _writeRunningInfo(info) {
+        const file = this._runningInfoPath();
+        if (!file) return;
+        try { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(info, null, 2)); }
+        catch (e) { this.log('could not write running.json:', e?.message ?? e); }
+    }
+    /** Attaches the chat/event tail to the log of a bot process another MCP instance started. New lines only. */
+    attachRunningLog() {
+        if (this.child_info?.log_path || this._external_log_path) return { attached: false, reason: 'already tailing a log' };
+        const file = this._runningInfoPath();
+        if (!file || !existsSync(file)) return { attached: false, reason: 'no running.json' };
+        let info;
+        try { info = JSON.parse(readFileSync(file, 'utf8')); } catch { return { attached: false, reason: 'unreadable running.json' }; }
+        if (Number(info?.mindserver_port) !== Number(this.mindserver_port)) return { attached: false, reason: 'running.json is for another MindServer port' };
+        if (!info.log_path || !existsSync(info.log_path)) return { attached: false, reason: 'its log file is gone' };
+        this._external_log_path = info.log_path;
+        try { this._log_offset = statSync(info.log_path).size; } catch { this._log_offset = 0; } // no replay of old chat
+        if (!this._spawned_username && info.username) this._spawned_username = info.username;
+        this._ensureLogTimer();
+        this.log('attached to running bots: tailing', info.log_path);
+        return { attached: true, log_path: info.log_path };
     }
 
     _pushInbox(entry) {
@@ -474,7 +536,7 @@ export class MindServerBridge {
                 this._pushInbox({ agent: chat.agent, from: chat.from, text: chat.text, channel: chat.from === 'system' ? 'system' : chat.from === 'MCP' ? 'mcp' : 'bot', routed_to: [chat.agent], kind: isNoiseText(chat.text, chat.from) ? 'noise' : 'message' });
                 found++;
             } else if (/\[LoginGuard\]|Disconnected:/.test(line)) {
-                this._pushEvent('bot_disconnected', this._spawned_username ?? this.defaultAgentName(), { detail: decodeDisconnectReason(line.replace(/.*\[LoginGuard\]\s*/, '').trim()) });
+                this._noteDisconnectReason(line.replace(/.*?(\[LoginGuard\]|Disconnected:)\s*/, '').trim());
             }
         }
         return found;
@@ -656,7 +718,9 @@ export class MindServerBridge {
             const p = state?.gameplay?.position;
             if (!p) continue;
             const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
-            if (fx >= min_x && fx <= max_x && fz >= min_z && fz <= max_z && fy - 1 <= max_y && fy + 1 >= min_y)
+            // (T02) the body, not the block of its centre: 0.6 wide (±0.3), 1.8 tall, plus the block under the feet
+            const hit = (lo, hi, a, b) => Math.floor(a) <= hi && Math.floor(b) >= lo;
+            if (hit(min_x, max_x, p.x - 0.3, p.x + 0.3) && hit(min_z, max_z, p.z - 0.3, p.z + 0.3) && hit(min_y, max_y, p.y - 1, p.y + 1.8))
                 inside.push({ name, position: { x: fx, y: fy, z: fz } });
         }
         return inside;
@@ -691,7 +755,7 @@ export class MindServerBridge {
             occupants = this._boxOccupants(x1, y1, z1, x2, y2, z2);
             if (occupants.length) return { error: `Still occupied after moving out: ${occupants.map(o => o.name).join(', ')}. Fill refused.`, occupants };
         }
-        const res = await this.runCommand(agent_name, 'fillBlocks', params);
+        const res = await this.runCommand(agent_name, 'fillBlocks', params, { _fill_checked: true });
         return { filled: !res.error, moved_out: !!move_out, result: res.result, error: res.error };
     }
 
@@ -1087,6 +1151,7 @@ export class MindServerBridge {
             init_message: '',
             load_memory: false,
             render_bot_view: false, // headless: no web UI is watching an MCP-spawned bot
+            narrate_behavior: false, // (T10) no 'Picking up item!' / mode lines / 'Exiting.' in game chat; the brain speaks
         };
         const log_fd = openSync(log_path, 'w');
         const node_path = resolveBotNode(process.execPath, process.version, this.env);
@@ -1106,6 +1171,7 @@ export class MindServerBridge {
         this._spawned_username = username;
         this._log_offset = 0;
         this._ensureLogTimer();
+        this._writeRunningInfo({ mindserver_port: this.mindserver_port, log_path, main_pid: child.pid, mcp_pid: process.pid, username, at: new Date().toISOString() });
         this.log(`spawned main.js (pid ${child.pid}, node ${node_path}) for ${username} at ${host}:${port}, log at ${log_path}`);
         return child;
     }
@@ -1175,7 +1241,7 @@ export class MindServerBridge {
                     profile: { name: username, model: { api: 'mock' } },
                     host, port, auth: resolved.auth,
                     minecraft_version: resolved.minecraft_version ?? 'auto',
-                    load_memory: false, init_message: '', render_bot_view: false,
+                    load_memory: false, init_message: '', render_bot_view: false, narrate_behavior: false, // (T10)
                 });
                 if (created?.error) return { status: 'error', error: `create-agent for ${username} failed: ${created.error}` };
                 if (created && created.success === false)

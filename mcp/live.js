@@ -74,6 +74,29 @@ export function decodeDisconnectReason(reason) {
     return walk(reason).trim() || 'Disconnected (unreadable reason)';
 }
 
+// (T03) A disconnect reason as a sentence a player understands (Minecraft translate keys, mineflayer end
+// reasons, Mindcraft's [LoginGuard] lines), plus the raw text for debugging.
+const DISCONNECT_EXPLAIN = [
+    [/server_shutdown|server closed|stopping|disconnect\.closed|lan.*closed/i, 'the world/server closed (LAN world closed, or Minecraft quit)'],
+    [/socketclosed|socket closed|econnreset|connection reset|connection lost|end of stream|disconnect\.endofstream/i, 'the connection to the world was closed (LAN world closed, game quit or network drop)'],
+    [/timeout|timed out|keepalive|disconnect\.timeout/i, 'the connection timed out (game paused/frozen, PC too busy or network drop)'],
+    [/econnrefused|refused/i, 'nothing is listening on that port (world not open to LAN, or wrong port)'],
+    [/duplicate_login|name_taken|already connected|already logged in|name conflict|duplicate/i, 'another player/bot with the same name joined (duplicate login)'],
+    [/whitelist|not white-listed|access denied/i, 'not on the server whitelist'],
+    [/banned|ban/i, 'banned from the server'],
+    [/multiplayer\.disconnect\.kicked|kicked by an operator|\/kick/i, 'kicked by an operator (/kick)'],
+    [/idling|idle/i, 'kicked for being idle too long'],
+    [/flying|invalid_player_movement|moved too quickly|moved wrongly|speed/i, 'kicked by the server for invalid movement (flying / moving too fast)'],
+    [/spam|chat/i, 'kicked for chat spam'],
+    [/outdated|version mismatch|incompatible/i, 'Minecraft version mismatch between bot and world'],
+    [/server is full|server_full/i, 'the server is full'],
+];
+export function explainDisconnect(raw) {
+    const text = decodeDisconnectReason(raw).replace(/^\s*\[LoginGuard\]\s*/, '').trim();
+    for (const [re, why] of DISCONNECT_EXPLAIN) if (re.test(text)) return { reason: why, raw: text };
+    return { reason: text ? 'disconnected: ' + text : 'disconnected (no reason given)', raw: text };
+}
+
 export function healthTransition(prev, cur) {
     const events = [];
     if (!cur?.gameplay) return events;

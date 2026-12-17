@@ -497,6 +497,12 @@ async function main() {
     const brain = brainFromEnv(bridge, path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), process.env);
     console.error(`mindcraft-mcp brain: ${brain.enabled ? 'on' : 'off'} (reflex ${brain.reflex_model}, planner ${brain.planner_model}${brain.api_key ? '' : ', no API key found'})`);
     if (brain.enabled) bridge.setChatWatch(false); // the brain decides how to react to hits; no blind flee reflex
+    // (T19) bots already running (started by another MCP instance, or before a restart): attach at once, and
+    // keep looking every 5 s while not connected, so chat and game events reach this instance without a tool call
+    const attach = () => { if (!bridge.socket?.connected) bridge._ensureConnected(1500).catch(() => {}); };
+    attach();
+    setInterval(attach, 5000).unref?.();
+    if (brain.enabled) brain.holdsLease(); // first instance up takes the brain lease; later ones only observe
     const { server } = createServer(bridge, { brain });
     const transport = new StdioServerTransport();
     await server.connect(transport);
