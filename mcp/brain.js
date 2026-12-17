@@ -102,6 +102,7 @@ const PLANNER_RULES = [
     'Each step: {"action": {"name": string, "params": object}, "say": optional short line in the language of the order when useful, "max_seconds": how long to let it run before moving on (needed for follow/stay/long jobs)}.',
     'Set "continue": true if, after these steps, you must look at the new state and plan more (long jobs like building a house); false if the order is then done.',
     'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
+    'Counts are exact: if the order names a number ("bring 2 logs", "collect 5", "dame 3"), the order is done only when "Inventory change since the order" shows exactly that (or the items were given exactly). Until then set "continue": true and fix it; never say it is done before. Give exactly the asked amount, not more.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
     'Commands:',
@@ -353,10 +354,15 @@ export class Brain {
         const b = this._bot(name);
         const order = entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): "' + entry.text + '"';
         let progress = [];
+        // (T17) inventory at the order: every later round sees the real item delta, not the model's belief
+        const inv0 = { ...(this.bridge.states?.[name]?.inventory?.counts ?? {}) };
+        const deltaNow = () => inventoryDelta(inv0, this.bridge.states?.[name]?.inventory?.counts ?? {});
+        let verified = false;
         for (let round = 0; round < 4; round++) {
             if (b.gen !== gen) return;
             const extra = 'Order: ' + order + '\nFirst action already started: ' + (first_action ? first_action.name + ' ' + JSON.stringify(first_action.params) : 'none')
-                + (progress.length ? '\nProgress so far:\n- ' + progress.join('\n- ') : '');
+                + (progress.length ? '\nProgress so far:\n- ' + progress.join('\n- ') + '\nInventory change since the order (measured): ' + deltaLine(deltaNow()) : '')
+                + (verified ? '\nVERIFY: the steps above finished. If the order is fully done exactly as asked (counts!), return {"goal": ..., "steps": [], "continue": false}. Otherwise plan the fix.' : '');
             let plan;
             try {
                 plan = (await this._callModel(this.planner_model, PLANNER_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, extra), { timeout_ms: 15000, max_tokens: 700 })).data;
@@ -382,13 +388,19 @@ export class Brain {
                 progress.push(action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 160));
                 if (res.error && !res.timed_out) { failed = true; break; }
             }
-            if (!failed && !plan.continue) { b.plan = null; return; }
+            // (T17) one check round after item work: the planner sees the measured delta before it may stop
+            const item_work = [first_action?.name ?? '', ...progress].some(p => /^(collect|give|craft|smelt|discard|consume|put|take|equip)/i.test(p));
+            if (!failed && !plan.continue && item_work && !verified) {
+                verified = true;
+                await new Promise(r => setTimeout(r, 1200)); // let the inventory state catch up
+                continue;
+            }
+            if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; return; }
         }
         b.plan = null;
     }
 }
 
-/** Build the brain from env: on when a key is reachable, unless MINDCRAFT_BRAIN=0. */
 // (T10) What may go to game chat. recent: [{name, norm, t}] (mutated). Drops command echoes / Mindcraft junk,
 // a bot repeating itself, two bots saying the same line, and floods.
 const JUNK_RE = /^(the command has no name|exiting\.?|restarting\.?|command '.*' does not exist\.?|.* is not a command\.?|picking up item!?|.*\bcommand (failed|executed)\b.*)$/i;
@@ -417,6 +429,21 @@ export function restoreBrainMemory(rec) {
     };
 }
 
+// (T17) Item count changes between two inventory snapshots ({item: count}), as data and as a line for the model.
+export function inventoryDelta(before = {}, after = {}) {
+    const out = {};
+    for (const k of new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])) {
+        const d = (Number(after?.[k]) || 0) - (Number(before?.[k]) || 0);
+        if (d) out[k] = d;
+    }
+    return out;
+}
+export function deltaLine(delta) {
+    const e = Object.entries(delta ?? {});
+    return e.length ? e.map(([k, v]) => k + ' ' + (v > 0 ? '+' : '') + v).join(', ') : 'no change';
+}
+
+/** Build the brain from env: on when a key is reachable, unless MINDCRAFT_BRAIN=0. */
 export function brainFromEnv(bridge, repo_root, env = process.env, log) {
     const apiKey = loadApiKey(repo_root, env);
     return new Brain(bridge, {
