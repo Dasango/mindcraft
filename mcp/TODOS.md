@@ -232,8 +232,28 @@ Live verification: a player watching sees crouch/uncrouch dance, real wandering,
 Live verification: on a spoken order, bots build a wooden house with a crafting table and
 furnace by placing blocks; the result is checked block by block.
 
-## Step 9 — Remaining polish — `PENDING`
+## Step 9 — Remaining polish — `IN_PROGRESS`
 
+Swarm worker, branch `swarm/polish` (2026-12-16, 20:32–21:15 UTC-5). Unit-tested only (`mcp/tests/unit/polish*.test.js`);
+**nothing below has been seen in game yet** — each is `IMPLEMENTED, awaiting David's in-game test`:
+- **T10** `18f018d` — MCP bots start with `narrate_behavior: false` (no "Picking up item!", mode lines, "Exiting."/"Restarting.");
+  brain chat gate drops junk ("The command has no name", "... is not a command"), lines starting with `!`/`/`, a bot repeating
+  itself within 15 s, a second bot saying the same line within 6 s, and more than 3 lines per bot in 6 s.
+- **T13** `339ce89` — brain memory per bot in `mcp/data/bots/<name>.json` (`meta.brain`): last 10 lines, last goal; after a
+  restart these plus personality and notes go back into the model context. A last goal is context only, never auto-resumed.
+- **T17** `2968685` — planner sees the measured inventory delta since the order each round, must not stop before a named count
+  is met, and gets one VERIFY round after item work; the finished goal + real delta goes into memory.
+- **T15** `e95858d` — cowardice (flee from mobs) on only after 15 s idle, off the moment any action fires; health/food in context;
+  survival rule (keep the order, step away only at health <= 6, never path through lava). Gap: Mindcraft's own
+  `self_preservation` still interrupts for lava/fire/drowning/low health (on purpose) and may still flee some enemies at night.
+- **T03** `6c22c4a` — readable disconnect reasons (LAN closed, timeout, kicked by operator, duplicate name, invalid movement,
+  port not open...), given to the bot that actually left (was: first spawned bot, twice, or "see bot log"). "No lost actions" not done.
+- **T19** `fecad1b` — `mcp/data/running.json` lets a second MCP instance tail the running bots' log (new lines only); server connects
+  at startup and every 5 s; brain lease `mcp/data/brain-lease.json` so only one instance answers chat (takeover after 10 s).
+- **T02** `e6fea49` — every `fillBlocks` (brain, dynamic tools, run_command) goes through the bot-in-box guard with move_out;
+  occupancy uses the body (±0.3 wide, 1.8 tall).
+
+Still open in Step 9:
 Each verified live on its own:
 - **T01** Vision/surface awareness actually used for acting.
 - **T02** `fillBlocks` must not disconnect the bot.
@@ -277,6 +297,8 @@ If it fails: honest write-up here, nothing marked done.
   in the world). The agent's own answering behavior is unchanged.
 - Step 4: `src/agent/commands/actions.js` — `!say` command (instant, does not interrupt the current action).
   Nothing in `mcp/` can make a bot speak in game chat.
+- Step 9 (T10, swarm/polish): `src/agent/agent.js` — `cleanKill` says "Exiting."/"Restarting." only when `narrate_behavior` is on
+  (MCP bots run with it off). The line is printed by the agent process itself on exit; nothing in `mcp/` can stop it.
 - Step 5: `src/agent/agent.js` — `game-event hurt <attacker>` / `game-event respawn` log lines. Who hit the bot
   is only known inside the agent process (mineflayer `damage_event` source); nothing printed or emitted it.
 - From earlier work (pre-roadmap): `src/agent/agent.js` — MCP-issued commands do not announce
