@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
 import {
-    parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, healthTransition,
+    parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition,
     parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
     scanBandHeight, wanderTarget, fleeTarget,
 } from './live.js';
@@ -215,8 +215,15 @@ export class MindServerBridge {
             const next = Array.isArray(agents) ? agents : [];
             for (const a of this.agents) {
                 const now_a = next.find(x => x.name === a.name);
-                if (a.in_game && now_a && !now_a.in_game)
-                    this._pushEvent('bot_disconnected', a.name, { detail: 'left the game (see bot log for reason)' });
+                if (a.in_game && (!now_a || !now_a.in_game)) {
+                    // (T03) the reason comes from the agent's log line; this status update knows WHICH bot left
+                    // the log line may still be on its way: give it a moment (the log is polled)
+                    const t = setTimeout(() => {
+                        const why = this._takeDisconnectReason();
+                        this._pushEvent('bot_disconnected', a.name, why ? { detail: why.reason, raw: why.raw } : { detail: 'left the game (no reason in the log)' });
+                    }, this.disconnect_wait_ms ?? 2500);
+                    t.unref?.();
+                }
             }
             this.agents = next;
         });
@@ -396,6 +403,29 @@ export class MindServerBridge {
         return await this._emitAck('set-mode', 5000, name, mode_name, !!on);
     }
 
+    // (T03) A reason line names no bot. Keep it briefly: the agents-status update that follows says which bot
+    // left and takes it. If none comes (MindServer gone too), report it on its own after 4 s.
+    _noteDisconnectReason(text) {
+        const why = explainDisconnect(text);
+        const prev = this._pending_disconnect;
+        // Mindcraft prints two lines per disconnect ("Disconnected: <raw>" then "[LoginGuard] <msg>"): keep the most specific
+        if (prev && Date.now() - prev.at < 3000) { if (/^disconnected: /.test(prev.reason) && !/^disconnected: /.test(why.reason)) prev.reason = why.reason; return; }
+        const p = this._pending_disconnect = { ...why, at: Date.now() };
+        const t = setTimeout(() => {
+            if (this._pending_disconnect !== p) return;
+            this._pending_disconnect = null;
+            const left = this.agents.filter(a => !a.in_game).map(a => a.name);
+            this._pushEvent('bot_disconnected', left.length === 1 ? left[0] : (this._spawned_username ?? this.defaultAgentName()), { detail: p.reason, raw: p.raw, attribution: left.length === 1 ? 'status' : 'guess' });
+        }, this.disconnect_orphan_ms ?? 6000);
+        t.unref?.();
+    }
+    _takeDisconnectReason() {
+        const p = this._pending_disconnect;
+        if (!p || Date.now() - p.at > 15000) return null;
+        this._pending_disconnect = null;
+        return p;
+    }
+
     _pushInbox(entry) {
         const item = { id: ++this._seq, at: new Date().toISOString(), read: false, ...entry };
         this.inbox.push(item);
@@ -473,7 +503,7 @@ export class MindServerBridge {
                 this._pushInbox({ agent: chat.agent, from: chat.from, text: chat.text, channel: chat.from === 'system' ? 'system' : chat.from === 'MCP' ? 'mcp' : 'bot', routed_to: [chat.agent], kind: isNoiseText(chat.text, chat.from) ? 'noise' : 'message' });
                 found++;
             } else if (/\[LoginGuard\]|Disconnected:/.test(line)) {
-                this._pushEvent('bot_disconnected', this._spawned_username ?? this.defaultAgentName(), { detail: decodeDisconnectReason(line.replace(/.*\[LoginGuard\]\s*/, '').trim()) });
+                this._noteDisconnectReason(line.replace(/.*?(\[LoginGuard\]|Disconnected:)\s*/, '').trim());
             }
         }
         return found;
