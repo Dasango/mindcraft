@@ -1,4 +1,5 @@
 import * as skills from '../library/skills.js';
+import * as moves from '../library/moves.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
@@ -92,6 +93,43 @@ export const actionsList = [
         },
         perform: async function (agent, message) {
             await agent.openChat(String(message));
+            return null;
+        }
+    },
+    {
+        // (mcp, Step 7: T08) sneak/jump/strafe/look are mineflayer control states no command exposed,
+        // so a visible dance or a natural wander cannot be built from mcp/. See library/moves.js.
+        name: '!dance',
+        description: 'Dance on the spot for a while, facing the nearest player: crouch/uncrouch "shifting" (perreo/twerk), jumps, spins and side steps. Style: mix (default), shift (fast crouching, perreo/twerk), jump, spin, sway.',
+        params: {
+            'seconds': { type: 'int', description: 'How long to dance.', domain: [2, 121], optional: true, default: 15 },
+            'style': { type: 'string', description: 'mix | shift | jump | spin | sway', optional: true, default: 'mix' },
+        },
+        perform: runAsAction(async (agent, seconds, style) => {
+            await moves.dance(agent.bot, seconds, style);
+        })
+    },
+    {
+        name: '!wander',
+        description: 'Stroll around where you are like a player would: walk to random nearby spots, pause and look around. For exploring, wandering, walking around or killing time.',
+        params: {
+            'seconds': { type: 'int', description: 'How long to wander.', domain: [5, 601], optional: true, default: 60 },
+            'radius': { type: 'int', description: 'How far from the start to roam.', domain: [3, 33], optional: true, default: 10 },
+        },
+        perform: runAsAction(async (agent, seconds, radius) => {
+            await moves.wander(agent.bot, seconds, radius);
+        })
+    },
+    {
+        // (mcp, Step 7: T09) instant, not an action: turns the head to the player who is talking while
+        // the brain thinks, without interrupting what the bot is doing (like !say).
+        name: '!glance',
+        description: 'Turn your head to look at a player for a moment, without stopping what you are doing.',
+        params: {
+            'player_name': { type: 'string', description: 'The player to look at.' },
+        },
+        perform: async function (agent, player_name) {
+            moves.glance(agent.bot, String(player_name));
             return null;
         }
     },
