@@ -171,7 +171,7 @@ Cost ≈ $0.0003 per reflex call. **Approved by David in game on 2026-12-16** ("
 Known gaps: a bot already next to the player does not visibly "come"; both bots may say the same line;
 Mindcraft's own reflexes (mobs, self-preservation) can pull a bot off an order; building is Step 8.
 
-## Step 5 — Two-way events to the brain (T22; with T04, T12) — `PENDING`
+## Step 5 — Two-way events to the brain (T22; with T04, T12) — `DONE`
 
 - **T22** Bilateral communication also means the game talks to the brain, not only chat: when David kills
   or hits a bot, the brain currently never finds out. Push death, damage (with attacker), respawn and
@@ -183,9 +183,36 @@ Mindcraft's own reflexes (mobs, self-preservation) can pull a bot off an order; 
 Live verification: David hits one bot and kills another; within ~2 s the brain gets damage/death/respawn
 events with the right attacker and the bots react visibly and say something about it.
 
-## Step 6 — Real knockback & 30 s+ fights (T07) — `PENDING`
+What changed:
+- `src/agent/agent.js`: two tagged log lines, `<bot> game-event hurt <attacker> : health N` (mineflayer
+  `entityHurt` + the 1.20+ `damage_event` source) and `<bot> game-event respawn`. Deaths were already logged
+  with the killer (`Agent died: ...`).
+- `mcp/live.js` `parseGameEventLine`; `mcp/bridge.js` turns them into `game_hurt` / `game_died` / `game_respawn`
+  events (+ `bot_disconnected`) and calls in-process event listeners.
+- `mcp/brain.js`: last 45 s of game events of every bot go into each model call as "Recent game events";
+  a hit by a player/bot or a death triggers a reflex call marked "GAME EVENT, not chat" (throttled: one line per
+  type/bot/attacker per 3 s, one reaction per bot per 6 s; the hit that kills is folded into the death).
+- `mcp/server.js`: the old MCP "hit → step away" reflex is off while the brain is on.
+
+Live result (20:05–20:07 UTC-5, temporary player `tester_dv`, 2 bots and 1 bot): hit → the hit bot complains in
+1.2–1.8 s, the other bot stays silent; `/damage ... by tester_dv` kill → one death complaint in 1.2–1.4 s, respawn
+seen; reply language follows the last order (French). **Approved by David in game on 2026-12-16** ("funciona
+bastante bien"). Known gaps: on a hit the bot only talks — it stands still, does not look at the attacker
+(→ Step 6); a public order right after a hit on one bot is still answered by both (→ T23); after a kill it
+sometimes answers with a generic "I don't want to fight" instead of a complaint about being killed (polish).
+
+## Step 6 — Real knockback & 30 s+ fights (T07, T14) — `PENDING`
 
 - **T07** Fights bot-vs-bot and against any target; visible knockback.
+- David's feedback after Step 5 (2026-12-16, in game): "le pego y se queda ahí quieto y no me ve y no hace
+  nada". The fast-thought idea applies to events too: on being hit the bot must react **physically and at once,
+  without waiting for the model** (knockback that actually moves it, turn to the attacker, start to run / step
+  back), while the brain call runs in the background and then decides (complain, flee, fight back...). Old notes
+  (`git show 7650fbb:mcp/TODOS.md`, failure 7) already said: a reaction that arrives 12 s later "no es knockback",
+  and the suspected root is that pathfinder/pvp cancel the hit velocity at once — never measured.
+- **PVP is broken** (David): "a veces son pacifistas, elijo que pegue y no quieren pegar, el PVP no está
+  funcionando, se rehúsan a pelear". Ordered fights ("pégale a beto", "andy, attack me", bot vs bot) must
+  start and last 30 s+ like a real fight (both move, hit, take damage), not one command that ends in 4 s.
 
 Live verification:
 - A mineflayer client hits a bot; the bot's position changes measurably right after the hit.
@@ -248,5 +275,9 @@ If it fails: honest write-up here, nothing marked done.
   every incoming player message before the multi-agent gate. Needed because the gate drops open chat
   before anything is printed or emitted, so `mcp/` cannot see it (the only alternative was a 3rd player
   in the world). The agent's own answering behavior is unchanged.
+- Step 4: `src/agent/commands/actions.js` — `!say` command (instant, does not interrupt the current action).
+  Nothing in `mcp/` can make a bot speak in game chat.
+- Step 5: `src/agent/agent.js` — `game-event hurt <attacker>` / `game-event respawn` log lines. Who hit the bot
+  is only known inside the agent process (mineflayer `damage_event` source); nothing printed or emitted it.
 - From earlier work (pre-roadmap): `src/agent/agent.js` — MCP-issued commands do not announce
   themselves / echo results in game chat. `src/process/agent_process.js` — `windowsHide: true`.

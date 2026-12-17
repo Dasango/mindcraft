@@ -22,6 +22,23 @@ export function parseChatInLine(line) {
     return { agent: m[1], channel: m[2], from: m[3], text: m[4] };
 }
 
+// Game events printed by the agents (step 5, T22): "<bot> game-event hurt <by> : health N",
+// "<bot> game-event respawn - : respawned", and the original "Agent died:  <bot> was slain by <x>".
+export function parseGameEventLine(line) {
+    const s = String(line ?? '').replace(/\r$/, '');
+    let m = /^(\S+) game-event (hurt|respawn) (\S+) : (.*)$/.exec(s);
+    if (m) {
+        const hp = /health (\d+)/.exec(m[4]);
+        return { agent: m[1], type: m[2] === 'hurt' ? 'game_hurt' : 'game_respawn', by: m[3] === '-' ? null : m[3], health: hp ? Number(hp[1]) : null };
+    }
+    m = /^Agent died:\s+(\S+)\s+(.*)$/.exec(s);
+    if (m) {
+        const by = /\bby (\S+?)(?: using .*)?$/.exec(m[2]);
+        return { agent: m[1], type: 'game_died', by: by ? by[1] : null, message: (m[1] + ' ' + m[2]).slice(0, 200) };
+    }
+    return null;
+}
+
 export function parseChatLogLine(line) {
     const m = /^(\S+) received message from (\S+) : (.*)$/.exec(String(line ?? ''));
     if (!m || m[1] === 'received') return null;

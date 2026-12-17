@@ -481,6 +481,7 @@ async function main() {
     });
     const brain = brainFromEnv(bridge, path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), process.env);
     console.error(`mindcraft-mcp brain: ${brain.enabled ? 'on' : 'off'} (reflex ${brain.reflex_model}, planner ${brain.planner_model}${brain.api_key ? '' : ', no API key found'})`);
+    if (brain.enabled) bridge.setChatWatch(false); // the brain decides how to react to hits; no blind flee reflex
     const { server } = createServer(bridge, { brain });
     const transport = new StdioServerTransport();
     await server.connect(transport);

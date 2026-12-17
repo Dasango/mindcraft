@@ -503,6 +503,14 @@ export class Agent {
             console.log(`DEATHBOX ${this.name}\n  ` + box.join('\n  '));
             box.length = 0;
         });
+        // (mcp, T22) game events for an external brain, one tagged line each. Who hurt the bot is known only
+        // inside this process (mineflayer's damage_event source); nothing else prints or emits it.
+        this.bot.on('entityHurt', (entity, source) => {
+            if (entity !== this.bot.entity) return;
+            const who = source ? (source.username ?? source.name ?? source.type ?? 'unknown') : 'environment';
+            setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0)), 100);
+        });
+        this.bot.on('respawn', () => console.log(this.name, 'game-event respawn - : respawned'));
         this.bot.on('kicked', (reason) => {
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);

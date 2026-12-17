@@ -85,6 +85,8 @@ const REFLEX_RULES = [
     'Understand the message by meaning, in any language or slang. Reply in the language of the NEW message (not of earlier ones), max 15 words, casual, in character.',
     'Set "plan": true only if the order needs MORE than this one first action (several steps, "then", follow and then do something, gather/craft/build, a long job). Coming to a player or following is one action: plan false.',
     'If it is chit-chat or a question, answer it; "action" may be null. If the player says stop/wait/be quiet (any language), action = stop and plan = false.',
+    'The new message may be a GAME EVENT instead of chat (you were hit, you died). React like a player would: a short in-character line, and an action only if it makes sense (step back, go back to the player); "say" may be "" and action null. Do not attack a player who hit you unless they asked for a fight.',
+    'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
     'Never attack a player unless explicitly asked. Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
@@ -122,6 +124,11 @@ export class Brain {
         this._no_reasoning_flag = new Set();
         this._onChat = (entry) => { if (this.enabled) this.onPlayerChat(entry).catch(e => this.log('chat error', e?.message ?? e)); };
         bridge.chat_listeners.push(this._onChat);
+        this.world_events = [];  // recent game events of every bot: {t, agent, text}
+        this._event_last = {};
+        this._last_player_text = '';
+        this._onEvent = (ev) => { try { this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
+        bridge.event_listeners?.push(this._onEvent);
     }
 
     status() {
@@ -161,6 +168,7 @@ export class Brain {
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             'Inventory: ' + inv + '.',
             b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
+            this._worldEventsLine(),
             'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
             extra,
         ].filter(Boolean).join('\n');
@@ -217,27 +225,78 @@ export class Brain {
         await Promise.all(targets.map(name => this.handle(name, entry)));
     }
 
+    _worldEventsLine() {
+        const now = Date.now();
+        this.world_events = this.world_events.filter(e => now - e.t < 45000);
+        if (!this.world_events.length) return '';
+        return 'Recent game events: ' + this.world_events.slice(-8).map(e => e.text + ' (' + Math.round((now - e.t) / 1000) + 's ago)').join('; ') + '.';
+    }
+
+    /** Game events (T22): every one goes into the bots' context; hits by a player and deaths also get a reaction. */
+    onGameEvent(ev) {
+        if (!this.enabled || !ev?.agent) return;
+        const d = ev.detail ?? {};
+        let text = null, react = false;
+        const players = new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? [])]);
+        if (ev.type === 'game_hurt' && d.source === 'game') {
+            text = ev.agent + ' was hit by ' + (d.by ?? 'something') + (d.health != null ? ' (health ' + d.health + '/20)' : '');
+            react = !!d.by && players.has(d.by) && d.by !== ev.agent;
+        } else if (ev.type === 'game_died' && d.source === 'game') {
+            text = ev.agent + ' died: "' + (d.message ?? 'died') + '"';
+            react = true;
+        } else if (ev.type === 'game_respawn' && d.source === 'game') {
+            text = ev.agent + ' respawned at the world spawn';
+        } else if (ev.type === 'bot_disconnected') {
+            text = ev.agent + ' left the game';
+        }
+        if (!text) return;
+        const now = Date.now();
+        // hits come in bursts: one line per bot+attacker every 3 s, one reaction every 6 s
+        const key = ev.type + '|' + ev.agent + '|' + (d.by ?? '');
+        if (ev.type === 'game_hurt' && now - (this._event_last['line|' + key] ?? 0) < 3000) return;
+        this._event_last['line|' + key] = now;
+        this.world_events.push({ t: now, agent: ev.agent, text });
+        this._remember(ev.agent, 'EVENT: ' + text);
+        this.log('event', text);
+        if (ev.type === 'game_died') this._event_last['died|' + ev.agent] = now;
+        if (!react || now - (this._event_last['react|' + key] ?? 0) < 6000) return;
+        this._event_last['react|' + key] = now;
+        // a killing blow also arrives as a hit: wait a moment and react to the death only
+        const delay = ev.type === 'game_hurt' ? 600 : 0;
+        setTimeout(() => {
+            if (ev.type === 'game_hurt' && Date.now() - (this._event_last['died|' + ev.agent] ?? 0) < 3000) return;
+            const in_game = (this.bridge.agents ?? []).filter(a => a.in_game).map(a => a.name);
+            if (!in_game.includes(ev.agent)) return;
+            this.handle(ev.agent, { kind: 'player_chat', from: d.by ?? 'game', text, channel: 'event', routed_to: [ev.agent], event: true })
+                .catch(e => this.log('event reaction failed', e?.message ?? e));
+        }, delay);
+    }
+
     async handle(name, entry) {
         const t_msg = Date.now();
         const b = this._bot(name);
-        const gen = ++b.gen;                 // a new order supersedes any plan still running
-        b.plan = null;
+        const is_event = entry.channel === 'event';
+        if (!is_event) this._last_player_text = entry.text;
+        // a new order supersedes any plan still running; an event only does if the bot decides to act on it
+        let gen = is_event ? b.gen : ++b.gen;
+        if (!is_event) b.plan = null;
         const spec = await this._commands(name);
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
-        const heard = (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
+        const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
         let reflex;
         try {
-            reflex = await this._callModel(this.reflex_model, REFLEX_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, 'New message (' + heard + ')\nReply in the language of exactly this text: "' + entry.text + '"'), { timeout_ms: 6000, max_tokens: 160 });
+            reflex = await this._callModel(this.reflex_model, REFLEX_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, 'New message (' + heard + ')\nReply in the language of exactly this text: "' + (is_event ? (this._last_player_text || 'hola') : entry.text) + '"'), { timeout_ms: 6000, max_tokens: 160 });
         } catch (e) {
             this.log('reflex failed for', name, e?.message ?? e);
             this.metrics.push({ bot: name, text: entry.text, error: String(e?.message ?? e).slice(0, 160) });
             return;
         }
-        this._remember(name, entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): ' + entry.text.slice(0, 120));
+        if (!is_event) this._remember(name, entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): ' + entry.text.slice(0, 120));
         if (b.gen !== gen) return;           // an even newer message arrived while thinking
         const r = reflex.data ?? {};
         const action = normalizeAction(r.action, spec, names);
+        if (is_event && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
         this._say(name, r.say);
         const first = action ? this._fire(name, action) : null;

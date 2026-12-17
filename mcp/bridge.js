@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
 import {
-    parseChatLogLine, parseChatInLine, isNoiseText, decodeDisconnectReason, healthTransition,
+    parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, healthTransition,
     parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
     scanBandHeight, wanderTarget, fleeTarget,
 } from './live.js';
@@ -194,7 +194,8 @@ export class MindServerBridge {
         this._external_log_path = options.logPath ?? null;
         this._spawned_username = null;
         this._chat_last = {};
-        this.chat_listeners = [];        // in-process subscribers to player chat (the brain loop, T21)
+        this.chat_listeners = [];
+        this.event_listeners = [];       // in-process subscribers to bot events (the brain loop, T22)        // in-process subscribers to player chat (the brain loop, T21)
         this.log_poll_ms = options.logPollMs ?? 250; // chat latency: how often the bot log is tailed
         this._chat_waiters = [];          // wait_for_chat callers woken by new player chat
         this._public_recent = new Map(); // "public|from|text" -> {t, item}: one inbox entry per public message
@@ -407,6 +408,7 @@ export class MindServerBridge {
         this.events.push(ev);
         if (this.events.length > 200) this.events.splice(0, this.events.length - 200);
         this.log(`[event] ${type} ${agent ?? ''} ${JSON.stringify(detail ?? '')}`.trim());
+        for (const fn of this.event_listeners) { try { fn(ev); } catch (e) { this.log('event listener failed:', e?.message ?? e); } }
         return ev;
     }
 
@@ -448,6 +450,12 @@ export class MindServerBridge {
         const agent_names = new Set([...this.agents.map(a => a.name), this._spawned_username].filter(Boolean));
         for (const raw of text.split('\n')) {
             const line = raw.replace(/\r$/, '');
+            const gev = parseGameEventLine(line);
+            if (gev) {
+                this._pushEvent(gev.type, gev.agent, { by: gev.by, health: gev.health, message: gev.message, source: 'game' });
+                found++;
+                continue;
+            }
             const heard = parseChatInLine(line);
             if (heard) {
                 if (this._routeChat(heard)) found++;
