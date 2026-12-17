@@ -15,6 +15,7 @@ import { z } from 'zod';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { MindServerBridge } from './bridge.js';
+import { brainFromEnv } from './brain.js';
 import { commandsToToolSchemas } from './schema.js';
 
 const text = (value) => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) });
@@ -31,7 +32,7 @@ const safe = (fn) => async (args) => {
 const agentParam = z.string().optional()
     .describe('Bot name. Leave out to use the only bot in game.');
 
-export function createServer(bridge) {
+export function createServer(bridge, { brain = null } = {}) {
     const server = new McpServer({ name: 'mindcraft-mcp', version: '0.1.0' });
     const registered = new Set();
     let dynamic_registered = false;
@@ -242,6 +243,19 @@ export function createServer(bridge) {
         },
         annotations: { readOnlyHint: true },
     }, async ({ agent, timeout_ms }) => ok(await bridge.waitForChat(agent, timeout_ms ?? 50000)));
+
+    if (brain) {
+        register('brain_status', {
+            description: 'The built-in brain loop (T21): every player chat message goes to a fast model that fires the first action at once and replies in chat, then a planner refines multi-step work while the bot acts. Shows models, cost, current plans and recent reflex timings.',
+            inputSchema: {},
+            annotations: { readOnlyHint: true },
+        }, async () => ok(brain.status()));
+        register('set_brain', {
+            description: 'Turn the built-in brain loop on/off or change its models (OpenAI-compatible ids, e.g. OpenRouter "google/gemini-3.1-flash-lite"). Turn it off if you (the host) want to drive the bots yourself.',
+            inputSchema: { on: z.boolean().optional(), reflex_model: z.string().optional(), planner_model: z.string().optional() },
+            annotations: { openWorldHint: true },
+        }, async (args) => ok(brain.configure(args ?? {})));
+    }
 
     register('set_chat_watch', {
         description: 'Toggle the MCP-side in-game reflexes (currently only: a bot hit by a human steps away from them). Player chat is NOT acted on automatically any more — read it with wait_for_chat / inbox and decide.',
@@ -465,7 +479,9 @@ async function main() {
         storeDir: process.env.MINDCRAFT_BOT_STORE_DIR
             ?? path.join(path.dirname(path.resolve(process.argv[1])), 'data', 'bots'),
     });
-    const { server } = createServer(bridge);
+    const brain = brainFromEnv(bridge, path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), process.env);
+    console.error(`mindcraft-mcp brain: ${brain.enabled ? 'on' : 'off'} (reflex ${brain.reflex_model}, planner ${brain.planner_model}${brain.api_key ? '' : ', no API key found'})`);
+    const { server } = createServer(bridge, { brain });
     const transport = new StdioServerTransport();
     await server.connect(transport);
     console.error('mindcraft-mcp running on stdio (no API keys needed)');

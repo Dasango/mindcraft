@@ -83,6 +83,19 @@ export const actionsList = [
         }
     },
     {
+        // (mcp, T21) lets an external brain speak as the bot in game chat. Instant, not an action:
+        // it does not interrupt what the bot is doing. Nothing in mcp/ can make a bot talk otherwise.
+        name: '!say',
+        description: 'Say something in the game chat, as yourself.',
+        params: {
+            'message': { type: 'string', description: 'What to say.' },
+        },
+        perform: async function (agent, message) {
+            await agent.openChat(String(message));
+            return null;
+        }
+    },
+    {
         name: '!restart',
         operatorOnly: true,
         description: 'Restart the agent process.',

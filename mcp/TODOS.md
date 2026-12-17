@@ -122,7 +122,7 @@ Live result:
   2026-12-16** ("responden bien"). The in-chat replies used a temporary, uncommitted relay in
   `src/models/mock.js` (see Step 4).
 
-## Step 4 — Brain loop: immediate first action, then think and refine while acting (T21) — `PENDING`
+## Step 4 — Brain loop: immediate first action, then think and refine while acting (T21) — `DONE`
 
 - **T21** David's definition (2026-12-16, corrected): **every message goes through a model** — never
   hardcoded "simple orders" or keyword fast paths, because orders come in any language and can be
@@ -150,6 +150,26 @@ Live verification: David sends 10+ orders in Spanish, English and French — sin
 interrupting "para"/"stop" — by public chat and whisper. The first visible action starts in ~2 s or less
 (measured), the reply appears in chat, multi-step orders progress step by step, "stop" stops at once,
 and the model cost per message stays small (tokens logged per call).
+
+Built (`mcp/brain.js`, wired in `mcp/server.js`; `mcp/bridge.js` chat listeners + 250 ms log tail):
+- Persistent loop inside the MCP server process. Each routed player message → **reflex** call (fast model,
+  ~850–1000 prompt tokens: message, bot name/pos/hp/activity, nearby players/bots/entities, inventory,
+  last 6 history lines, one-line command list) → reply via `say` + first command fired at once (no ack wait).
+  If `plan: true` → **planner** call → ≤6 steps executed in order (after the first action ends or 25 s),
+  replanned after a failure or when the planner asks to continue (≤4 rounds). A new message bumps the bot's
+  generation: any old plan stops. No keyword fast paths: every message goes through the model.
+- Model: OpenAI-compatible endpoint, default OpenRouter `google/gemini-3.1-flash-lite` for reflex and planner
+  (`MINDCRAFT_BRAIN_MODEL`, `MINDCRAFT_PLANNER_MODEL`, `MINDCRAFT_BRAIN_ENDPOINT`, `MINDCRAFT_BRAIN=0` to
+  disable). Key from env or `keys.json` (`OPENROUTER_API_KEY`), never logged. Tools: `brain_status`, `set_brain`.
+- `src/agent/commands/actions.js`: new `!say` command (instant, not an action, does not interrupt) — the only
+  way for an external brain to speak as the bot; replaces the temporary `[[say]]` relay in `mock.js`.
+
+Live result (19:41–19:48 UTC-5, temporary player `tester_dv`, measured from the player's side): chat reply
+0.92–1.82 s; first visible movement 1.39–2.44 s; "stop" → bot stopped moving 1.5 s later; Spanish/English/French,
+multi-step ("vengan, síganme y luego hagan una casita") and interrupts worked; whispers reached only their bot.
+Cost ≈ $0.0003 per reflex call. **Approved by David in game on 2026-12-16** ("mejoró bastante la velocidad").
+Known gaps: a bot already next to the player does not visibly "come"; both bots may say the same line;
+Mindcraft's own reflexes (mobs, self-preservation) can pull a bot off an order; building is Step 8.
 
 ## Step 5 — Two-way events to the brain (T22; with T04, T12) — `PENDING`
 
@@ -202,6 +222,12 @@ Each verified live on its own:
 - **T16** Water-drop (MLG) — not implemented at all yet.
 - **T17** Follows counts/instructions exactly (verified inventory deltas).
 - **T19** A second MCP instance attaches to a running bot.
+- **T23** (new, David 2026-12-16, refine at the end) **Per-bot / per-player awareness of who an action or
+  message is for.** Example: David hits andy and then says "ven" → both bots come, because neither
+  understands the hit was aimed at andy. With one bot this does not matter; with David + a friend + a bot,
+  the bot must know when a hit or a message is meant for it (who hit whom, who is addressing whom, which
+  player is talking to which bot). Overlaps with T22 (events reach the brain) but is about *attributing*
+  events and messages per bot and per player in each bot's context. Low priority: basics first.
 
 ## Step 10 — Final 15-minute independent live evaluation — `PENDING`
 

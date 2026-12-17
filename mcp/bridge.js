@@ -7,7 +7,7 @@
 // Existing repo code is only imported, never modified.
 
 import { spawn, execSync } from 'child_process';
-import { existsSync, statSync, openSync, closeSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
+import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -194,6 +194,8 @@ export class MindServerBridge {
         this._external_log_path = options.logPath ?? null;
         this._spawned_username = null;
         this._chat_last = {};
+        this.chat_listeners = [];        // in-process subscribers to player chat (the brain loop, T21)
+        this.log_poll_ms = options.logPollMs ?? 250; // chat latency: how often the bot log is tailed
         this._chat_waiters = [];          // wait_for_chat callers woken by new player chat
         this._public_recent = new Map(); // "public|from|text" -> {t, item}: one inbox entry per public message
         this._chat_busy = new Set();
@@ -410,7 +412,7 @@ export class MindServerBridge {
 
     _ensureLogTimer() {
         if (this._log_timer) return;
-        this._log_timer = setInterval(() => { try { this._pollSpawnLog(); } catch { /* ignore */ } }, 1000);
+        this._log_timer = setInterval(() => { try { this._pollSpawnLog(); } catch { /* ignore */ } }, this.log_poll_ms);
         this._log_timer.unref?.();
     }
 
@@ -430,11 +432,17 @@ export class MindServerBridge {
         if (!log_path) return 0;
         let text;
         try {
-            if (statSync(log_path).size < this._log_offset) this._log_offset = 0;
-            text = readFileSync(log_path, 'utf8').slice(this._log_offset);
-            const complete = text.slice(0, text.lastIndexOf('\n') + 1);
-            this._log_offset += complete.length;
-            text = complete;
+            // read only the new bytes: the log is tailed every log_poll_ms and grows for hours
+            const size = statSync(log_path).size;
+            if (size < this._log_offset) this._log_offset = 0;
+            if (size === this._log_offset) return 0;
+            const buf = Buffer.alloc(size - this._log_offset);
+            const fd = openSync(log_path, 'r');
+            try { readSync(fd, buf, 0, buf.length, this._log_offset); } finally { closeSync(fd); }
+            const end = buf.lastIndexOf(10); // last complete line
+            if (end < 0) return 0;
+            text = buf.subarray(0, end + 1).toString('utf8');
+            this._log_offset += end + 1;
         } catch { return 0; }
         let found = 0;
         const agent_names = new Set([...this.agents.map(a => a.name), this._spawned_username].filter(Boolean));
@@ -528,6 +536,7 @@ export class MindServerBridge {
     _surfaceChat(entry) {
         if (entry.kind !== 'player_chat' || !entry.from) return;
         this._pushEvent('player_chat', entry.agent, { from: entry.from, text: entry.text, channel: entry.channel, routed_to: entry.routed_to, inbox_id: entry.id });
+        for (const fn of this.chat_listeners) { try { fn(entry); } catch (e) { this.log('chat listener failed:', e?.message ?? e); } }
         const waiters = this._chat_waiters.splice(0);
         for (const w of waiters) w();
     }

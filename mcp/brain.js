@@ -1,0 +1,299 @@
+// Persistent brain loop (T21), owned by the MCP server process.
+//
+// David's definition: EVERY player message goes through a model (any language, multi-step orders,
+// no keyword fast paths). The first action is immediate, like a quick thought; then a planner keeps
+// refining a multi-step plan while the bot is already acting. A new order interrupts and replans.
+//
+//   player chat ──► reflex model (tiny context) ──► say + first command, fired at once (no waiting)
+//                                     └─ plan:true ─► planner model ──► steps, executed one by one,
+//                                                          revised after failures / when it asks to continue
+//
+// Model: any OpenAI-compatible chat endpoint; default OpenRouter + a Flash-Lite class model.
+// The API key is read from env or keys.json and never logged.
+
+import { readFileSync } from 'fs';
+import path from 'path';
+
+export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
+export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
+export const DEFAULT_PLANNER_MODEL = 'google/gemini-3.1-flash-lite';
+
+// Commands the brain is not offered (code writing, process control, self-prompting, bot-to-bot plumbing).
+const HIDDEN = new Set(['newAction', 'restart', 'clearChat', 'stfu', 'setMode', 'goal', 'endGoal', 'messageBot',
+    'setTimer', 'showVillagerTrades', 'tradeWithVillager', 'modes', 'getCraftingPlan', 'describeBlocks', 'blockAt', 'scanBlocks']);
+
+export function loadApiKey(repo_root, env = process.env) {
+    if (env.MINDCRAFT_BRAIN_API_KEY) return env.MINDCRAFT_BRAIN_API_KEY;
+    if (env.OPENROUTER_API_KEY) return env.OPENROUTER_API_KEY;
+    try {
+        const k = JSON.parse(readFileSync(path.join(repo_root, 'keys.json'), 'utf8')).OPENROUTER_API_KEY;
+        return typeof k === 'string' && k.trim() ? k.trim() : null;
+    } catch { return null; }
+}
+
+const bare = (name) => String(name ?? '').replace(/^!/, '');
+
+/** One line per command: goTo(target:Target[player|entity_type|...], closeness?:float) — the model's whole manual. */
+export function compactCommands(spec) {
+    return (spec ?? []).filter(c => !HIDDEN.has(bare(c.name))).map(c => {
+        const ps = (c.params ?? []).map(p => p.name + (p.optional ? '?' : '') + ':' + p.type + (p.accepts ? '[' + p.accepts.join('|') + ']' : ''));
+        return bare(c.name) + '(' + ps.join(', ') + ')';
+    }).join('\n');
+}
+
+/** First JSON object in a model reply (tolerates code fences and chatter around it). */
+export function parseJsonReply(text) {
+    const s = String(text ?? '');
+    const start = s.indexOf('{');
+    if (start < 0) return null;
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < s.length; i++) {
+        const ch = s[i];
+        if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+        if (ch === '"') inStr = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) { try { return JSON.parse(s.slice(start, i + 1)); } catch { return null; } }
+    }
+    return null;
+}
+
+/** Make a model-proposed command valid for buildCommand: known command, known params, Target objects. */
+export function normalizeAction(action, spec, names = []) {
+    if (!action || typeof action !== 'object' || !action.name) return null;
+    const name = bare(action.name);
+    const cmd = (spec ?? []).find(c => bare(c.name) === name);
+    if (!cmd || HIDDEN.has(name)) return null;
+    const params = {};
+    const given = action.params && typeof action.params === 'object' ? action.params : {};
+    for (const p of cmd.params ?? []) {
+        let v = given[p.name];
+        if (v === undefined || v === null) continue;
+        if (p.type === 'Target' && typeof v === 'string') {
+            const who = names.find(n => n.toLowerCase() === v.toLowerCase());
+            v = who ? { player: who } : (p.accepts?.includes('entity_type') ? { entity_type: v } : { block_type: v });
+        }
+        if ((p.type === 'int' || p.type === 'float') && typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))) v = Number(v);
+        if (p.type === 'int' && typeof v === 'number') v = Math.round(v);
+        params[p.name] = v;
+    }
+    return { name, params };
+}
+
+const REFLEX_RULES = [
+    'You are the instant reflex of NAME, a Minecraft bot playing with human players. A player just spoke.',
+    'Decide the FIRST thing to do right now (it starts immediately, while a planner may think about the rest) and a short reply.',
+    'Understand the message by meaning, in any language or slang. Reply in the language of the NEW message (not of earlier ones), max 15 words, casual, in character.',
+    'Set "plan": true only if the order needs MORE than this one first action (several steps, "then", follow and then do something, gather/craft/build, a long job). Coming to a player or following is one action: plan false.',
+    'If it is chit-chat or a question, answer it; "action" may be null. If the player says stop/wait/be quiet (any language), action = stop and plan = false.',
+    'Never attack a player unless explicitly asked. Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
+    'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
+    'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
+    'Commands:',
+].join('\n');
+
+const PLANNER_RULES = [
+    'You plan multi-step work for NAME, a Minecraft bot playing with human players.',
+    'The bot ALREADY started the first action given below; plan what comes after it, in order, using only the listed commands (max 6 steps).',
+    'Write every "say" in the SAME language as the Order text below (even if earlier messages used other languages).',
+    'A step\'s "say" is spoken when the step STARTS: phrase it as what you are about to do, never as already done.',
+    'Do not repeat what the first action already does. Speak with the "say" field, not with a say command step.',
+    'Each step: {"action": {"name": string, "params": object}, "say": optional short line in the language of the order when useful, "max_seconds": how long to let it run before moving on (needed for follow/stay/long jobs)}.',
+    'Set "continue": true if, after these steps, you must look at the new state and plan more (long jobs like building a house); false if the order is then done.',
+    'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
+    'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
+    'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
+    'Commands:',
+].join('\n');
+
+export class Brain {
+    constructor(bridge, options = {}) {
+        this.bridge = bridge;
+        this.api_key = options.apiKey ?? null;
+        this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT;
+        this.reflex_model = options.reflexModel ?? DEFAULT_REFLEX_MODEL;
+        this.planner_model = options.plannerModel ?? DEFAULT_PLANNER_MODEL;
+        this.enabled = !!options.enabled && !!this.api_key;
+        this.log = options.log ?? ((...a) => console.error('[brain]', ...a));
+        this.fetch = options.fetch ?? globalThis.fetch;
+        this.bots = {};          // name -> {gen, history[], plan, current}
+        this.metrics = [];       // last reflex timings
+        this.cost = { calls: 0, usd: 0, prompt_tokens: 0, completion_tokens: 0 };
+        this._spec = null;
+        this._no_reasoning_flag = new Set();
+        this._onChat = (entry) => { if (this.enabled) this.onPlayerChat(entry).catch(e => this.log('chat error', e?.message ?? e)); };
+        bridge.chat_listeners.push(this._onChat);
+    }
+
+    status() {
+        return {
+            enabled: this.enabled, has_api_key: !!this.api_key, endpoint: this.endpoint,
+            reflex_model: this.reflex_model, planner_model: this.planner_model, cost: this.cost,
+            bots: Object.fromEntries(Object.entries(this.bots).map(([n, b]) => [n, { plan: b.plan, recent: b.history.slice(-6) }])),
+            recent_reflexes: this.metrics.slice(-15),
+        };
+    }
+
+    configure({ on, reflex_model, planner_model } = {}) {
+        if (reflex_model) this.reflex_model = reflex_model;
+        if (planner_model) this.planner_model = planner_model;
+        if (on !== undefined) this.enabled = !!on && !!this.api_key;
+        return this.status();
+    }
+
+    _bot(name) { return (this.bots[name] ??= { gen: 0, history: [], plan: null, current: null }); }
+    _remember(name, line) { const b = this._bot(name); b.history.push(line); if (b.history.length > 10) b.history.splice(0, b.history.length - 10); }
+
+    async _commands(agent) {
+        if (this._spec) return this._spec;
+        const spec = await this.bridge.getCommands(agent);
+        if (Array.isArray(spec) && spec.length) this._spec = spec;
+        return spec ?? [];
+    }
+
+    _context(name, extra = '') {
+        const st = this.bridge.states?.[name] ?? {};
+        const g = st.gameplay ?? {};
+        const p = g.position ? [g.position.x, g.position.y, g.position.z].map(v => Math.round(v)).join(',') : '?';
+        const inv = Object.entries(st.inventory?.counts ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ' x' + v).join(', ') || 'empty';
+        const b = this._bot(name);
+        return [
+            'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + ', doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
+            'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
+            'Inventory: ' + inv + '.',
+            b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
+            'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
+            extra,
+        ].filter(Boolean).join('\n');
+    }
+
+    async _callModel(model, system, user, { timeout_ms = 8000, max_tokens = 200 } = {}) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeout_ms);
+        const t0 = Date.now();
+        try {
+            const body = { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens, temperature: 0.3, response_format: { type: 'json_object' } };
+            if (!this._no_reasoning_flag.has(model)) body.reasoning = { enabled: false };
+            let res = await this.fetch(this.endpoint, { method: 'POST', signal: ctrl.signal, headers: { Authorization: 'Bearer ' + this.api_key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            let json = await res.json();
+            if (!res.ok && /reasoning/i.test(JSON.stringify(json)) && body.reasoning) {
+                this._no_reasoning_flag.add(model); delete body.reasoning;
+                res = await this.fetch(this.endpoint, { method: 'POST', signal: ctrl.signal, headers: { Authorization: 'Bearer ' + this.api_key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                json = await res.json();
+            }
+            if (!res.ok) throw new Error('model ' + model + ' HTTP ' + res.status + ': ' + JSON.stringify(json?.error ?? json).slice(0, 200));
+            const u = json.usage ?? {};
+            this.cost.calls++; this.cost.usd += Number(u.cost ?? 0); this.cost.prompt_tokens += u.prompt_tokens ?? 0; this.cost.completion_tokens += u.completion_tokens ?? 0;
+            return { data: parseJsonReply(json.choices?.[0]?.message?.content), ms: Date.now() - t0, tokens: (u.prompt_tokens ?? 0) + '+' + (u.completion_tokens ?? 0) };
+        } finally { clearTimeout(timer); }
+    }
+
+    _say(name, text) {
+        const msg = String(text ?? '').trim();
+        if (!msg) return null;
+        this._remember(name, 'me (said): ' + msg.slice(0, 120));
+        return this.bridge.runCommand(name, 'say', { message: msg.slice(0, 250) }, { timeout_ms: 5000 }).catch(() => {});
+    }
+
+    _fire(name, action, timeout_ms = 120000) {
+        const b = this._bot(name);
+        const t = Date.now();
+        const p = this.bridge.runCommand(name, action.name, action.params, { timeout_ms })
+            .then(r => {
+                const timed_out = /timed out/i.test(r?.error ?? '');
+                const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
+                this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
+                return { ...r, timed_out };
+            })
+            .catch(e => ({ error: e?.message ?? String(e) }));
+        b.current = p;
+        return p;
+    }
+
+    /** One player message (already routed by the bridge): every routed bot thinks for itself, in parallel. */
+    async onPlayerChat(entry) {
+        if (entry.kind !== 'player_chat' || !entry.from) return;
+        const in_game = (this.bridge.agents ?? []).filter(a => a.in_game).map(a => a.name);
+        const targets = (entry.routed_to ?? [entry.agent]).filter(n => in_game.includes(n));
+        await Promise.all(targets.map(name => this.handle(name, entry)));
+    }
+
+    async handle(name, entry) {
+        const t_msg = Date.now();
+        const b = this._bot(name);
+        const gen = ++b.gen;                 // a new order supersedes any plan still running
+        b.plan = null;
+        const spec = await this._commands(name);
+        const cmds = compactCommands(spec);
+        const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
+        const heard = (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
+        let reflex;
+        try {
+            reflex = await this._callModel(this.reflex_model, REFLEX_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, 'New message (' + heard + ')\nReply in the language of exactly this text: "' + entry.text + '"'), { timeout_ms: 6000, max_tokens: 160 });
+        } catch (e) {
+            this.log('reflex failed for', name, e?.message ?? e);
+            this.metrics.push({ bot: name, text: entry.text, error: String(e?.message ?? e).slice(0, 160) });
+            return;
+        }
+        this._remember(name, entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): ' + entry.text.slice(0, 120));
+        if (b.gen !== gen) return;           // an even newer message arrived while thinking
+        const r = reflex.data ?? {};
+        const action = normalizeAction(r.action, spec, names);
+        const t_decided = Date.now();
+        this._say(name, r.say);
+        const first = action ? this._fire(name, action) : null;
+        const metric = { bot: name, from: entry.from, text: entry.text.slice(0, 80), model_ms: reflex.ms, decided_ms: t_decided - t_msg, tokens: reflex.tokens, say: r.say ?? '', action: action ? action.name + ' ' + JSON.stringify(action.params) : null, plan: !!r.plan, at: new Date(t_msg).toISOString() };
+        this.metrics.push(metric); if (this.metrics.length > 50) this.metrics.shift();
+        this.log('reflex', JSON.stringify(metric));
+        if (r.plan) this._runPlan(name, gen, entry, action, first, spec, cmds, names).catch(e => this.log('plan error', name, e?.message ?? e));
+    }
+
+    async _runPlan(name, gen, entry, first_action, first_promise, spec, cmds, names) {
+        const b = this._bot(name);
+        const order = entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): "' + entry.text + '"';
+        let progress = [];
+        for (let round = 0; round < 4; round++) {
+            if (b.gen !== gen) return;
+            const extra = 'Order: ' + order + '\nFirst action already started: ' + (first_action ? first_action.name + ' ' + JSON.stringify(first_action.params) : 'none')
+                + (progress.length ? '\nProgress so far:\n- ' + progress.join('\n- ') : '');
+            let plan;
+            try {
+                plan = (await this._callModel(this.planner_model, PLANNER_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, extra), { timeout_ms: 15000, max_tokens: 700 })).data;
+            } catch (e) { this.log('planner failed', name, e?.message ?? e); return; }
+            if (b.gen !== gen || !plan || !Array.isArray(plan.steps)) return;
+            const steps = plan.steps.slice(0, 6);
+            b.plan = { goal: String(plan.goal ?? '').slice(0, 120), steps: steps.length, at: 0, round };
+            this.log('plan', name, 'round', round, JSON.stringify(plan).slice(0, 600));
+            // the reflex's first action keeps running until it is done (or 25 s), then the plan takes over
+            if (round === 0 && first_promise) await Promise.race([first_promise, new Promise(r => setTimeout(r, 25000))]);
+            let failed = false;
+            for (let i = 0; i < steps.length; i++) {
+                if (b.gen !== gen) return;
+                b.plan.at = i + 1;
+                const step = steps[i];
+                const action = normalizeAction(step.action, spec, names);
+                if (step.say && action?.name !== 'say') this._say(name, step.say);
+                if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
+                const cap = Math.min(Math.max(Number(step.max_seconds) || 60, 3), 300) * 1000;
+                const res = await this._fire(name, action, cap);
+                if (b.gen !== gen) return;
+                const out = res.timed_out ? 'ran ' + cap / 1000 + 's (moved on)' : res.error ? 'ERROR ' + res.error : String(res.result ?? 'done');
+                progress.push(action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 160));
+                if (res.error && !res.timed_out) { failed = true; break; }
+            }
+            if (!failed && !plan.continue) { b.plan = null; return; }
+        }
+        b.plan = null;
+    }
+}
+
+/** Build the brain from env: on when a key is reachable, unless MINDCRAFT_BRAIN=0. */
+export function brainFromEnv(bridge, repo_root, env = process.env, log) {
+    const apiKey = loadApiKey(repo_root, env);
+    return new Brain(bridge, {
+        apiKey, log,
+        enabled: env.MINDCRAFT_BRAIN !== '0',
+        endpoint: env.MINDCRAFT_BRAIN_ENDPOINT || DEFAULT_ENDPOINT,
+        reflexModel: env.MINDCRAFT_BRAIN_MODEL || DEFAULT_REFLEX_MODEL,
+        plannerModel: env.MINDCRAFT_PLANNER_MODEL || env.MINDCRAFT_BRAIN_MODEL || DEFAULT_PLANNER_MODEL,
+    });
+}
