@@ -429,6 +429,29 @@ Recorded only, to fix later, one item at a time, verified by David in game.
   is talking to (e.g. `quieres madera` and `dale terminala` were answered by both). Refine who a message is for
   from context (who he just gave items to, who he is looking at, who is doing the task), not only from names.
 
+### Follow-up issues from David's single-bot test with Mateo (2026-12-17 22:37–22:49, port 61678, uncommitted T24/T26-T32 build)
+
+Most of T26–T32 worked better, but these concrete bugs remain (all logged from live test + `scratch/brain.log`):
+- **T35 Suppress ALL raw errors/logs in Minecraft chat + clamp `goTo.closeness`.** In game chat still showed
+  `Param 'closeness' of goTo must be in [0, Infinity), but was given -0.001`. No command validation error, stack,
+  or internal log must ever print to Minecraft chat; clamp `closeness >= 0` (and every numeric param) before sending.
+- **T36 "Stop" / task cancellation must actually stop the running Mindcraft action.** When David said `ya para de
+  recolectar` (and when he corrected `solo era una mesa de crafteo y un horno`), reflex answered in chat with
+  `action: null`, which left the previous `collectBlocks` running so Mateo kept chopping trees. Saying stop or
+  cancelling/changing a task must send `!stop` to Mindcraft.
+- **T37 Self-pickup event loop.** `bot_pickup` fired while Mateo was collecting logs inside `buildHouse` and right
+  after crafting a furnace (`Mateo picked up: 1 furnace`), triggering reflex calls that cancelled/restarted
+  `buildHouse` 6 times in a row and hijacked active plans. Suppress pickup events for items gained from the bot's
+  own running/just-finished actions (collecting, crafting, building).
+- **T38 Do not hallucinate completed actions (verify placement/inventory).** Told to place the crafting table and
+  furnace, Mateo said "¡Aquí tienes, ya los puse para ti!" when nothing was placed. Also asked how much stone he
+  had (`cuántas rocas tenía`) and gave no answer at all.
+- **T39 Smooth `wander` movement.** Wander works, but looks laggy/jerky (step-pause-step instead of fluid walking).
+- **T40 Creative-mode awareness in combat (brain).** Hit by a player in Creative mode, Mateo kept swinging back
+  endlessly without realizing the player cannot take damage.
+- **T24 still failing on mid-task changes:** switching from "house" to "just crafting table and furnace" still made
+  Mateo lose track and keep chopping wood (tied to T36/T37 and the upcoming T25 thinking module).
+
 ## Final challenge — beat the Ender Dragon (David, 2026-12-16 21:23) — `PENDING`, at the very end
 
 Send beto and andy to beat the Ender Dragon, by themselves, starting from scratch. See whether they can do it,
@@ -446,6 +469,8 @@ something else and is no longer needed; we verify step by step.
 
 - 2026-12-16 21:00–21:17 UTC-5, David in game, andy + beto, develop dd164a5: dance and wander OK. Failures recorded as T24–T34 and T23 note in Step 10: multi-part orders forgotten, ambiguous house/materials task abandoned or turned into an unrequested house, nearby dark oak ignored, stick instead of axe, too much talk, items given not noticed, idle standing, wander radius 50 error, craft num 0 / invalid item, extra doors, bots not coordinating (second house).
 - 2026-12-16 21:23 UTC-5, David: the ambiguous-thinking module (T25) is not one step and must be designed carefully (changing task, negotiation, own subgoals). About 30 doors crafted. Communication very bad; they forgot David said he would build the house. Final challenge added: beat the Ender Dragon from scratch, measuring tokens.
+
+- 2026-12-17 22:37–22:49 UTC-5, David in game, Mateo solo (port 61678), uncommitted T24/T26–T32 build: most basics improved, wander works but feels laggy/jerky. New bugs recorded as T35–T40: raw `goTo.closeness` error still printed in MC chat, "para" / task change returned `action:null` leaving `collectBlocks` running, `bot_pickup` fired on own wood/crafted furnace causing loops, hallucinated placing crafting table, no answer to "cuántas rocas", endless hitting player in Creative. Mateo stopped cleanly.
 
 ## src/ changes (and why)
 

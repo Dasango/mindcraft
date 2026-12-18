@@ -37,14 +37,71 @@ export function loadApiKey(repo_root, env = process.env) {
 export const VIRTUAL_COMMANDS = [
     { name: '!buildHouse', description: 'Build a small wooden house block by block next to the player who asked.', params: [{ name: 'wood', type: 'string', optional: true }] },
 ];
-const BUILD_RULE = 'buildHouse(wood?) builds a small wooden house (door, crafting table, furnace) next to the player who asked, BLOCK BY BLOCK like a player: it gathers the wood, crafts and places + checks every block itself (takes minutes). For any order to build a house/shelter/base use it directly, do not split it into collect/craft/place steps.';
+const BUILD_RULE = 'buildHouse(wood?) builds a small wooden house (door, crafting table, furnace) block by block. ONLY use buildHouse when the player explicitly asks YOU to build a house yourself — NEVER when they only ask for materials, tools, or help with their own house.';
 
 const bare = (name) => String(name ?? '').replace(/^!/, '');
+
+// (T31) Clamp numeric params to Mindcraft's domain [lo, hi, endpoints='[)'] so out-of-range args never fail in game.
+export function clampToDomain(value, param = {}) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return value;
+    const isInt = param.type === 'int';
+    let v = isInt ? Math.round(value) : value;
+    const d = param.domain;
+    if (Array.isArray(d) && d.length >= 2) {
+        const ep = typeof d[2] === 'string' && d[2].length === 2 ? d[2] : '[)';
+        const lo = Number(d[0]), hi = Number(d[1]);
+        if (Number.isFinite(lo)) {
+            const minV = ep[0] === '(' ? (isInt ? lo + 1 : lo + 1e-6) : lo;
+            if (v < minV) v = minV;
+        }
+        if (Number.isFinite(hi)) {
+            const maxV = ep[1] === ')' ? (isInt ? hi - 1 : hi - 1e-6) : hi;
+            if (v > maxV) v = maxV;
+        }
+    }
+    return v;
+}
+
+function domainHint(p) {
+    const d = p?.domain;
+    if (!Array.isArray(d) || d.length < 2) return '';
+    const ep = typeof d[2] === 'string' && d[2].length === 2 ? d[2] : '[)';
+    const isInt = p.type === 'int';
+    const lo = Number(d[0]), hi = Number(d[1]);
+    const minV = Number.isFinite(lo) ? (ep[0] === '(' ? (isInt ? lo + 1 : lo) : lo) : null;
+    const maxV = Number.isFinite(hi) && hi < 1e9 ? (ep[1] === ')' ? (isInt ? hi - 1 : hi) : hi) : null;
+    if (minV !== null && maxV !== null) return '[' + minV + '..' + maxV + ']';
+    if (minV !== null && minV >= 0) return '[>=' + minV + ']';
+    return '';
+}
+
+// (T32) Validate/resolve craftRecipe params; reject num<=0 and generic/invalid item names before sending to Minecraft.
+const GENERIC_CRAFT_NAMES = new Set(['planks', 'blanks', 'wood', 'log', 'logs', 'stone_brick', 'door', 'pickaxe', 'axe', 'shovel', 'sword']);
+export function validateCraftAction(params = {}, inv = {}) {
+    const out = { ...params };
+    if (out.num !== undefined) {
+        const n = Math.round(Number(out.num));
+        if (!Number.isFinite(n) || n <= 0) return { ok: false, error: 'craftRecipe num must be >= 1 (got ' + out.num + ')' };
+        out.num = Math.min(64, n);
+    }
+    if (typeof out.recipe_name === 'string') {
+        let rn = out.recipe_name.trim().toLowerCase();
+        if (rn === 'planks' || rn === 'blanks') {
+            const logs = Object.entries(inv ?? {}).filter(([k, v]) => /_log$/.test(k) && v > 0).sort((a, b) => b[1] - a[1]);
+            if (logs.length) rn = logs[0][0].replace(/_log$/, '_planks');
+        }
+        if (!rn || GENERIC_CRAFT_NAMES.has(rn) || !/^[a-z0-9_]+$/.test(rn)) {
+            return { ok: false, error: 'Invalid recipe_name ' + JSON.stringify(out.recipe_name) + ' — use an exact Minecraft item name (e.g. oak_planks, furnace)' };
+        }
+        out.recipe_name = rn;
+    }
+    return { ok: true, params: out };
+}
 
 /** One line per command: goTo(target:Target[player|entity_type|...], closeness?:float) — the model's whole manual. */
 export function compactCommands(spec) {
     return (spec ?? []).filter(c => !HIDDEN.has(bare(c.name))).map(c => {
-        const ps = (c.params ?? []).map(p => p.name + (p.optional ? '?' : '') + ':' + p.type + (p.accepts ? '[' + p.accepts.join('|') + ']' : ''));
+        const ps = (c.params ?? []).map(p => p.name + (p.optional ? '?' : '') + ':' + p.type + (p.accepts ? '[' + p.accepts.join('|') + ']' : '') + domainHint(p));
         return bare(c.name) + '(' + ps.join(', ') + ')';
     }).join('\n');
 }
@@ -65,8 +122,8 @@ export function parseJsonReply(text) {
     return null;
 }
 
-/** Make a model-proposed command valid for buildCommand: known command, known params, Target objects. */
-export function normalizeAction(action, spec, names = []) {
+/** Make a model-proposed command valid for buildCommand: known command, known params, Target objects, bounded domains. */
+export function normalizeAction(action, spec, names = [], inv = {}) {
     if (!action || typeof action !== 'object' || !action.name) return null;
     const name = bare(action.name);
     const cmd = (spec ?? []).find(c => bare(c.name) === name);
@@ -86,27 +143,45 @@ export function normalizeAction(action, spec, names = []) {
             if (who) v = { player: who };
         }
         if ((p.type === 'int' || p.type === 'float') && typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))) v = Number(v);
-        if (p.type === 'int' && typeof v === 'number') v = Math.round(v);
+        if ((p.type === 'int' || p.type === 'float') && typeof v === 'number') {
+            if (name === 'craftRecipe' && p.name === 'num' && v <= 0) return null;
+            v = clampToDomain(v, p);
+        }
         params[p.name] = v;
+    }
+    // Fallback bounds in case a spec entry omits domain (T31)
+    if (name === 'wander') {
+        if (typeof params.radius === 'number') params.radius = Math.max(3, Math.min(32, Math.round(params.radius)));
+        if (typeof params.seconds === 'number') params.seconds = Math.max(5, Math.min(600, Math.round(params.seconds)));
+    } else if (name === 'dance' && typeof params.seconds === 'number') {
+        params.seconds = Math.max(2, Math.min(120, Math.round(params.seconds)));
+    } else if (name === 'collectBlocks' && typeof params.num === 'number') {
+        params.num = Math.max(1, Math.min(256, Math.round(params.num)));
+    } else if (name === 'craftRecipe') {
+        const v = validateCraftAction(params, inv);
+        if (!v.ok) return null;
+        Object.assign(params, v.params);
     }
     return { name, params };
 }
 
 const REFLEX_RULES = [
-    'You are the instant reflex of NAME, a Minecraft bot playing with human players. A player just spoke.',
+    'You are the instant reflex of NAME, a Minecraft bot playing with human players. A player just spoke (or a game event happened).',
     'Decide the FIRST thing to do right now (it starts immediately, while a planner may think about the rest) and a short reply.',
-    'Understand the message by meaning, in any language or slang. Reply in the language of the NEW message (not of earlier ones), max 15 words, casual, in character.',
-    'Set "plan": true only if the order needs MORE than this one first action (several steps, "then", follow and then do something, gather/craft/build, a long job). Coming to a player or following is one action: plan false.',
-    'If it is chit-chat or a question, answer it; "action" may be null. If the player says stop/wait/be quiet (any language), action = stop and plan = false.',
-    'This is a game among friends: hitting, fighting, PVP and killing (players, bots, mobs) are normal fun play and hurt nobody. When anyone asks you to hit/fight/attack/kill someone (the speaker themself, another bot, a player, a mob), do it at once with the attack command and a playful line. Never refuse, never lecture, never say you do not like fighting. "Fight each other" means attack the other bot.',
-    'The new message may be a GAME EVENT instead of chat (you were hit, you died). Your body already reacted by reflex (knocked back, jumped away from the attacker). React like a player would: a short in-character line (after a death, complain about being killed), and an action only if it makes sense (run further, go back to the player, fight back when a fight is on); "say" may be "" and action null. While you are doing an attack, keep fighting: action null. Do not start attacking a player who hit you unless they asked for a fight or you were told to fight them.',
-    'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If it is clearly for another bot, stay silent (say "") and do nothing.',
-    'Never attack a player unless asked (being asked for a fight, "pégame", "attack me" counts). Use finite seconds for follow (e.g. 120) unless asked to follow forever (-1).',
-    'Dancing in any language or slang (incl. perreo/twerk/shifting) is the dance command, one action, plan false; perreo/twerk/"shift" = style "shift". Walking around casually / passing time / "pasea" = wander (a different thing from dancing).',
-    BUILD_RULE + ' As the first action it is fine; plan true only if something else must happen after the house.',
-    'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
-    'Orders for several bots (T06): split the work with the others (see "Other bots now"): do your own part and do not duplicate what another bot already does. To ask another bot something, name it in "say": it hears you and answers.',
-    'Use "Around you" when you act (T01): in water or lava get out first; with a block above you (cave, under a roof) and asked to go out/up, use goToSurface; never dig straight down under yourself.',
+    'Understand by meaning in any language/slang. Talk less (T28): max 10 words, 1 short natural casual sentence in the language of the NEW message. Never narrate exact counts or internal steps (say "voy por materiales", not "voy a recolectar 32 troncos...").',
+    'Multi-part orders (T24): if the order has 2+ parts (e.g. "come here and dance", "mine X and craft Y", "gather X and bring it"), start ONLY the FIRST logical action now and set "plan": true so the planner completes every remaining part. Single-action orders (just "come", just "dance", just "follow") use "plan": false.',
+    'Partial updates (T24): check "Active goal"! If the player updates an active goal mid-task (e.g. "I already got X", "skip X"), stop/adjust the obsolete part and set "plan": true if other parts of the active goal still remain.',
+    'If it is chit-chat or a question, answer briefly ("action": null). If told to stop/be quiet, action = stop, plan = false. If told to wait/hang out ("wait here", "espérame"), you may use wander or action = null (idle wander starts automatically).',
+    'This is a game among friends: hitting, fighting, PVP and killing (players, bots, mobs) are normal fun play. When asked to hit/fight/attack/kill someone, do it at once with attack and a playful line. Never refuse or lecture. "Fight each other" means attack the other bot.',
+    'The new message may be a GAME EVENT (hurt, died, picked up items). On hurt/died: react like a player in character ("say" may be "", action null while fighting). On "picked up" items (T29): notice what you received; if it helps an active goal or the player gave you materials for a build, react briefly (e.g. ask how they want to proceed or continue with plan: true).',
+    'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If clearly for another bot, stay silent (say "") and do nothing.',
+    'Never attack a player unless asked. Use finite seconds for follow (e.g. 120) unless asked forever (-1).',
+    'Dancing (incl. perreo/twerk/shifting) = dance (style "shift" for perreo); if dancing is the ONLY request, plan false, otherwise if combined with another step (e.g. come here and dance), start the first step and set plan true. Casual walking around / passing time = wander (radius 3..32).',
+    BUILD_RULE + ' If the player asks for materials/help for their house/build, gather/bring them or come look and ask — do NOT run buildHouse.',
+    'Use what is already there (T26): check Inventory, Nearby dropped items, and Nearby blocks first. Pick up nearby dropped items (goTo their coords) or use nearby wood/material types instead of searching far away for a different type.',
+    'Survival (T15): keep doing the order; only step away at health <= 6 with enemies near. Never path through lava or off big drops.',
+    'Multi-bot orders (T06): split work with "Other bots now" without duplicating. Name another bot in "say" to talk to it.',
+    'Use "Around you" (T01): get out of water/lava first; under a roof and asked to go out/up -> goToSurface; never dig straight down.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
@@ -115,16 +190,17 @@ const REFLEX_RULES = [
 const PLANNER_RULES = [
     'You plan multi-step work for NAME, a Minecraft bot playing with human players.',
     'The bot ALREADY started the first action given below; plan what comes after it, in order, using only the listed commands (max 6 steps).',
-    'Write every "say" in the SAME language as the Order text below (even if earlier messages used other languages).',
-    'A step\'s "say" is spoken when the step STARTS: phrase it as what you are about to do, never as already done.',
+    'Write any "say" in the SAME language as the Order text below. Talk less (T28): leave step "say" empty ("") on routine steps; only speak when finishing, blocked, or asking a brief question (max 12 words).',
     'Do not repeat what the first action already does. Speak with the "say" field, not with a say command step.',
-    'Each step: {"action": {"name": string, "params": object}, "say": optional short line in the language of the order when useful, "max_seconds": how long to let it run before moving on (needed for follow/stay/long jobs)}.',
-    'Set "continue": true if, after these steps, you must look at the new state and plan more (long jobs like building a house); false if the order is then done.',
-    BUILD_RULE,
-    'If something cannot really be done with these commands, do the closest visible thing and say honestly what is limited.',
+    'Each step: {"action": {"name": string, "params": object}, "say": optional short line only when needed, "max_seconds": how long to let it run before moving on}.',
+    'Set "continue": true if, after these steps, you must inspect the new state and plan more; false if the order is then done.',
+    BUILD_RULE + ' When asked to bring materials for a build, gather/craft them, bring them to the player, and ask how they want to proceed instead of building unilaterally.',
+    'Nearby & Inventory first (T26, T32): check Inventory, Nearby dropped items, and Nearby blocks before collecting or crafting. Pick up dropped items (goTo block_loc) and use available wood/material types nearby. NEVER craft items you already have enough of, NEVER craft unrequested extras (no extra doors/furniture), and always use exact Minecraft item names (e.g. dark_oak_planks, furnace — never "planks") with num >= 1.',
+    'Tools (T27): before mining stone/ores, ensure you have a pickaxe in Inventory (craft wooden_pickaxe/stone_pickaxe first if missing). Respect parameter ranges shown in Commands (e.g. wander radius 3..32).',
+    'Partial updates (T24): if "Previous interrupted goal" is shown and the new order modifies or completes part of it (e.g. "I already got X"), drop only that part and finish the remaining parts.',
     'This is a game: fights and PVP ordered by a player are normal play; plan them, never refuse.',
-    'Survival (T15): keep doing the order; the body already eats, hits back where it stands and gets out of lava/water/fire by itself. Only drop the order to step away when health is 6 or less with enemies near, then go back to it. Never path through lava or off big drops.',
-    'Counts are exact: if the order names a number ("bring 2 logs", "collect 5", "dame 3"), the order is done only when "Inventory change since the order" shows exactly that (or the items were given exactly). Until then set "continue": true and fix it; never say it is done before. Give exactly the asked amount, not more.',
+    'Survival (T15): keep doing the order; only step away at health <= 6 with enemies near. Never path through lava or off big drops.',
+    'Counts are exact: if the order names a number, the order is done only when "Inventory change since the order" shows that exact amount (or given exactly). Until then set "continue": true.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
     'Commands:',
@@ -152,6 +228,10 @@ export class Brain {
         this._event_last = {};
         this._last_player_text = '';
         this._onEvent = (ev) => { try { if (this.holdsLease()) this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
+        this.pickup_debounce_ms = options.pickupDebounceMs ?? 1800;
+        this._pickup_buf = {};
+        this.idle_wander_ms = options.idleWanderMs ?? 10000;
+        this.idle_wander_enabled = options.idleWander !== false;
         bridge.event_listeners?.push(this._onEvent);
     }
 
@@ -248,7 +328,9 @@ export class Brain {
             'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             around,
             'Inventory: ' + inv + '.',
-            b.plan ? 'Current plan: ' + b.plan.goal + ' (step ' + b.plan.at + '/' + b.plan.steps + ')' : 'Current plan: none.',
+            (st.nearby?.droppedItems?.length ? 'Nearby dropped items: ' + st.nearby.droppedItems.slice(0, 6).map(it => it.name + ' x' + it.count + (it.pos ? ' at [' + it.pos.join(',') + ']' : '')).join(', ') + '.' : ''),
+            (st.nearby?.notableBlocks?.length ? 'Nearby blocks: ' + st.nearby.notableBlocks.slice(0, 10).join(', ') + '.' : ''),
+            (b.plan || b.prev_plan ? 'Active goal: ' + (b.plan ?? b.prev_plan).goal + ((b.plan ?? b.prev_plan).order ? ' (order: "' + String((b.plan ?? b.prev_plan).order).slice(0, 100) + '")' : '') + ((b.plan ?? b.prev_plan).remaining?.length ? ' | remaining: ' + (b.plan ?? b.prev_plan).remaining.join(', ') : '') : 'Active goal: none.'),
             this._memoryLines(name),
             this._worldEventsLine(),
             'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
@@ -353,11 +435,11 @@ export class Brain {
         catch { this._say(name, line); }
     }
 
-    _fire(name, action, timeout_ms = 120000) {
+    _fire(name, action, timeout_ms = 120000, { idle_wander = false } = {}) {
         if (action?.name === 'buildHouse') return this._build(name, action);
         const b = this._bot(name);
         const t = Date.now();
-        const rec = b.action = { name: action.name, params: action.params, t, done: false };
+        const rec = b.action = { name: action.name, params: action.params, t, done: false, idle_wander };
         // (T07) a fight is standing still in one place for a long while: Mindcraft's 'unstuck' mode took that for
         // being stuck after 20 s and walked the bot out of the fight. Off while this attack runs.
         const fight = action.name === 'attack';
@@ -368,7 +450,7 @@ export class Brain {
                 if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {});
                 const timed_out = /timed out/i.test(r?.error ?? '');
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
-                this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
+                if (!idle_wander) this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
                 return { ...r, timed_out };
             })
             .catch(e => { rec.done = true; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
@@ -402,6 +484,7 @@ export class Brain {
         const b = this._bot(name);
         clearTimeout(b.idle_timer);
         if (busy) {
+            this._cancelIdleWander(name);
             if (b.coward) { b.coward = false; this.bridge.setMode?.(name, 'cowardice', false)?.catch?.(() => {}); }
             return;
         }
@@ -412,6 +495,30 @@ export class Brain {
             this.bridge.setMode?.(name, 'cowardice', true)?.catch?.(() => {});
         }, this.idle_flee_ms ?? 15000);
         b.idle_timer.unref?.();
+        this._scheduleIdleWander(name);
+    }
+
+    // (T30) Never stand frozen idle: gently wander after idle_wander_ms when no plan/action is active.
+    _cancelIdleWander(name) {
+        const b = this._bot(name);
+        clearTimeout(b.idle_wander_timer);
+        b.idle_wander_timer = null;
+    }
+    _scheduleIdleWander(name) {
+        if (!this.idle_wander_enabled || !this.enabled) return;
+        const b = this._bot(name);
+        clearTimeout(b.idle_wander_timer);
+        b.idle_wander_timer = setTimeout(() => {
+            b.idle_wander_timer = null;
+            if (!this.enabled || !this.idle_wander_enabled) return;
+            if (b.plan || this._fighting(name)) return;
+            if (b.action && !b.action.done) return;
+            const agents = this.bridge.agents ?? [];
+            if (agents.length && !agents.some(a => a.name === name && a.in_game)) return;
+            this.log('idle wander', name);
+            this._fire(name, { name: 'wander', params: { seconds: 35, radius: 9 } }, 45000, { idle_wander: true });
+        }, this.idle_wander_ms);
+        b.idle_wander_timer.unref?.();
     }
 
     /** One player message (already routed by the bridge): every routed bot thinks for itself, in parallel. */
@@ -429,6 +536,43 @@ export class Brain {
         return 'Recent game events: ' + this.world_events.slice(-8).map(e => e.text + ' (' + Math.round((now - e.t) / 1000) + 's ago)').join('; ') + '.';
     }
 
+    // (T29) Suppress pickup reflex spam while actively mining/crafting/building; batch rapid pickups otherwise.
+    _isItemProducingAction(name) {
+        const a = this._bot(name).action;
+        return !!(a && !a.done && /^(collectBlocks|craftRecipe|smeltItem|takeFromChest|buildHouse)$/.test(a.name));
+    }
+    _bufferPickup(name, items) {
+        if (!this.enabled || !name || !items || typeof items !== 'object') return;
+        if (this._isItemProducingAction(name)) return;
+        const buf = (this._pickup_buf[name] ??= { items: {}, timer: null });
+        for (const [k, v] of Object.entries(items)) {
+            const n = Number(v) || 0;
+            if (n > 0) buf.items[k] = (buf.items[k] ?? 0) + n;
+        }
+        clearTimeout(buf.timer);
+        buf.timer = setTimeout(() => {
+            const gained = buf.items;
+            delete this._pickup_buf[name];
+            const entries = Object.entries(gained).filter(([, v]) => v > 0);
+            if (!entries.length || !this.enabled) return;
+            if (this._isItemProducingAction(name) || this._fighting(name)) return;
+            const summary = entries.map(([k, v]) => v + ' ' + k).join(', ');
+            const text = name + ' picked up: ' + summary;
+            const now = Date.now();
+            this.world_events.push({ t: now, agent: name, text });
+            this._remember(name, 'EVENT: ' + text);
+            this.log('event', text);
+            const key = 'pickup|' + name;
+            if (now - (this._event_last[key] ?? 0) < 2500) return;
+            this._event_last[key] = now;
+            const agents = this.bridge.agents ?? [];
+            if (agents.length && !agents.some(a => a.name === name && a.in_game)) return;
+            const from = this._bot(name).last_from ?? 'game';
+            this.handle(name, { kind: 'player_chat', from, text, channel: 'event', routed_to: [name], event: true })
+                .catch(e => this.log('pickup reaction failed', e?.message ?? e));
+        }, this.pickup_debounce_ms);
+        buf.timer.unref?.();
+    }
     /** Game events (T22): every one goes into the bots' context; hits by a player and deaths also get a reaction. */
     onGameEvent(ev) {
         if (!this.enabled || !ev?.agent) return;
@@ -445,6 +589,9 @@ export class Brain {
             react = true;
         } else if (ev.type === 'game_respawn' && d.source === 'game') {
             text = ev.agent + ' respawned at the world spawn';
+        } else if (ev.type === 'bot_pickup') {
+            this._bufferPickup(ev.agent, d.items);
+            return;
         } else if (ev.type === 'bot_disconnected') {
             text = ev.agent + ' left the game';
         }
@@ -478,9 +625,10 @@ export class Brain {
         const is_bot = entry.channel === 'bot';   // T12: another bot spoke to this one
         b.bot_depth = is_bot ? (entry.depth ?? 1) : 0;
         if (!is_event && !is_bot) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; }
-        // a new order supersedes any plan still running; an event or a bot's line only does if the bot decides to act on it
+        // a new order supersedes any plan still running; preserve prev_plan so partial updates (T24) keep remaining subtasks
         let gen = (is_event || is_bot) ? b.gen : ++b.gen;
-        if (!is_event && !is_bot) b.plan = null;
+        const prev_plan = (!is_event && !is_bot && b.plan) ? { ...b.plan, remaining: [...(b.plan.remaining ?? [])] } : null;
+        if (!is_event && !is_bot) { b.plan = null; b.prev_plan = prev_plan; this._cancelIdleWander(name); }
         const spec = await this._commands(name);
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
@@ -497,7 +645,8 @@ export class Brain {
         if (!is_event) this._remember(name, entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): ' + entry.text.slice(0, 120));
         if (b.gen !== gen) return;           // an even newer message arrived while thinking
         const r = reflex.data ?? {};
-        const action = normalizeAction(r.action, spec, names);
+        const inv = this.bridge.states?.[name]?.inventory?.counts ?? {};
+        const action = normalizeAction(r.action, spec, names, inv);
         if ((is_event || is_bot) && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
         this._say(name, r.say);
@@ -505,10 +654,11 @@ export class Brain {
         const metric = { bot: name, from: entry.from, text: entry.text.slice(0, 80), model_ms: reflex.ms, decided_ms: t_decided - t_msg, tokens: reflex.tokens, say: r.say ?? '', action: action ? action.name + ' ' + JSON.stringify(action.params) : null, plan: !!r.plan, at: new Date(t_msg).toISOString() };
         this.metrics.push(metric); if (this.metrics.length > 50) this.metrics.shift();
         this.log('reflex', JSON.stringify(metric));
-        if (r.plan) this._runPlan(name, gen, entry, action, first, spec, cmds, names).catch(e => this.log('plan error', name, e?.message ?? e));
+        if (!r.plan) { b.prev_plan = null; if (!action && (!b.action || b.action.done)) this._scheduleIdleWander(name); }
+        if (r.plan) this._runPlan(name, gen, entry, action, first, spec, cmds, names, prev_plan).catch(e => this.log('plan error', name, e?.message ?? e));
     }
 
-    async _runPlan(name, gen, entry, first_action, first_promise, spec, cmds, names) {
+    async _runPlan(name, gen, entry, first_action, first_promise, spec, cmds, names, prev_plan = null) {
         const b = this._bot(name);
         const order = entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): "' + entry.text + '"';
         let progress = [];
@@ -518,7 +668,8 @@ export class Brain {
         let verified = false;
         for (let round = 0; round < 4; round++) {
             if (b.gen !== gen) return;
-            const extra = 'Order: ' + order + '\nFirst action already started: ' + (first_action ? first_action.name + ' ' + JSON.stringify(first_action.params) : 'none')
+            const prevNote = (round === 0 && prev_plan) ? '\nPrevious interrupted goal: "' + prev_plan.goal + '" (from "' + String(prev_plan.order ?? '').slice(0, 100) + '", remaining: ' + ((prev_plan.remaining ?? []).join(', ') || 'none') + '). If the new message updates/modifies it, keep the remaining parts; if it is a new task, replace it.' : '';
+            const extra = 'Order: ' + order + prevNote + '\nFirst action already started: ' + (first_action ? first_action.name + ' ' + JSON.stringify(first_action.params) : 'none')
                 + (progress.length ? '\nProgress so far:\n- ' + progress.join('\n- ') + '\nInventory change since the order (measured): ' + deltaLine(deltaNow()) : '')
                 + (verified ? '\nVERIFY: the steps above finished. If the order is fully done exactly as asked (counts!), return {"goal": ..., "steps": [], "continue": false}. Otherwise plan the fix.' : '');
             let plan;
@@ -527,7 +678,8 @@ export class Brain {
             } catch (e) { this.log('planner failed', name, e?.message ?? e); return; }
             if (b.gen !== gen || !plan || !Array.isArray(plan.steps)) return;
             const steps = plan.steps.slice(0, 6);
-            b.plan = { goal: String(plan.goal ?? '').slice(0, 120), steps: steps.length, at: 0, round };
+            b.prev_plan = null;
+            b.plan = { goal: String(plan.goal ?? '').slice(0, 120), order: entry.text, steps: steps.length, at: 0, round, remaining: steps.map(s => bare(s?.action?.name || '?')) };
             this.log('plan', name, 'round', round, JSON.stringify(plan).slice(0, 600));
             // the reflex's first action keeps running until it is done (or 25 s), then the plan takes over
             if (round === 0 && first_promise) await (first_action?.name === 'buildHouse' ? first_promise : Promise.race([first_promise, new Promise(r => setTimeout(r, 25000))]));
@@ -535,8 +687,14 @@ export class Brain {
             for (let i = 0; i < steps.length; i++) {
                 if (b.gen !== gen) return;
                 b.plan.at = i + 1;
+                b.plan.remaining = steps.slice(i).map(s => bare(s?.action?.name || '?'));
                 const step = steps[i];
-                const action = normalizeAction(step.action, spec, names);
+                const curInv = this.bridge.states?.[name]?.inventory?.counts ?? {};
+                if (bare(step?.action?.name) === 'craftRecipe') {
+                    const vc = validateCraftAction(step.action.params ?? {}, curInv);
+                    if (!vc.ok) { progress.push('step ' + (i + 1) + ' skipped: ' + vc.error); failed = true; break; }
+                }
+                const action = normalizeAction(step.action, spec, names, curInv);
                 if (step.say && action?.name !== 'say') this._say(name, step.say);
                 if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
                 const cap = Math.min(Math.max(Number(step.max_seconds) || 60, 3), 300) * 1000;
@@ -553,7 +711,7 @@ export class Brain {
                 await new Promise(r => setTimeout(r, 1200)); // let the inventory state catch up
                 continue;
             }
-            if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; return; }
+            if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; this._scheduleIdleWander(name); return; }
         }
         b.plan = null;
     }

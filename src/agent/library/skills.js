@@ -73,6 +73,44 @@ export function bestWeapon(bot, tools = true) {
     return best(['sword', 'axe']) ?? (tools ? best(['pickaxe', 'shovel']) : undefined) ?? null;
 }
 
+
+// (mcp, T27) Equip the best matching tool for a block; never keep a non-tool like a stick in hand when bare hand is equal.
+const TOOL_TIERS = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
+const MATERIAL_TOOL_SUFFIX = {
+    'mineable/axe': '_axe',
+    'mineable/pickaxe': '_pickaxe',
+    'mineable/shovel': '_shovel',
+    'mineable/hoe': '_hoe',
+};
+export async function equipBestToolForBlock(bot, block) {
+    if (!block) return;
+    const suffix = MATERIAL_TOOL_SUFFIX[block.material];
+    if (suffix) {
+        const items = bot.inventory.items();
+        let best = null, bestRank = 99;
+        for (const it of items) {
+            if (!it?.name?.endsWith(suffix)) continue;
+            const tier = it.name.slice(0, -suffix.length);
+            const rank = TOOL_TIERS.indexOf(tier);
+            const score = rank >= 0 ? rank : 50;
+            if (score < bestRank) { best = it; bestRank = score; }
+        }
+        if (best) {
+            if (bot.heldItem !== best) await bot.equip(best, 'hand');
+            return;
+        }
+    }
+    await bot.tool.equipForBlock(block);
+    // If no tool in inventory actually speeds up digging this block and we're holding a non-tool (e.g. stick), unequip it.
+    if (bot.heldItem && bot.inventory.emptySlotCount() >= 1) {
+        const heldTime = bot.tool.getDigTime(block, bot.heldItem);
+        const handTime = bot.tool.getDigTime(block, undefined);
+        if (heldTime >= handTime && !/_(axe|pickaxe|shovel|hoe|sword)$|^shears$/.test(bot.heldItem.name)) {
+            try { await bot.unequip('hand'); } catch { /* ignore */ }
+        }
+    }
+}
+
 async function equipHighestAttack(bot) {
     const weapon = bestWeapon(bot);
     if (weapon && bot.heldItem !== weapon)
@@ -2440,7 +2478,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             if (nearRecentDeath(bot, block.position) || failures_at[block.position.toString()] >= 2) continue; // just given up
         }
         last_tried = block.position;
-        await bot.tool.equipForBlock(block);
+        await equipBestToolForBlock(bot, block);
         cmark('equip');
         if (isLiquid) {
             const bucket = bot.inventory.findInventoryItem('bucket');

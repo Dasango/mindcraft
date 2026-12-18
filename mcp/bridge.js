@@ -17,7 +17,7 @@ import { buildHouse as buildHouseByHand } from './builder.js';
 import {
     parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition,
     parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
-    scanBandHeight, wanderTarget, fleeTarget,
+    scanBandHeight, wanderTarget, fleeTarget, inventoryPickupDelta,
 } from './live.js';
 
 export { parseScanBlocks, surfaceProfile } from './live.js';
@@ -166,6 +166,31 @@ export function resolveStartInput(input = {}, env = {}) {
     };
 }
 
+// (T31, T32) Clamp bounded command params and reject invalid craft requests before sending to Mindcraft.
+const INVALID_GENERIC_ITEMS = new Set(['planks', 'blanks', 'wood', 'log', 'logs', 'stone_brick', 'door', 'pickaxe', 'axe', 'shovel', 'sword']);
+export function sanitizeCommandParams(name, params = {}) {
+    const clean = { ...(params ?? {}) };
+    if (name === 'wander') {
+        if (typeof clean.radius === 'number' && Number.isFinite(clean.radius)) clean.radius = Math.max(3, Math.min(32, Math.round(clean.radius)));
+        if (typeof clean.seconds === 'number' && Number.isFinite(clean.seconds)) clean.seconds = Math.max(5, Math.min(600, Math.round(clean.seconds)));
+    } else if (name === 'dance') {
+        if (typeof clean.seconds === 'number' && Number.isFinite(clean.seconds)) clean.seconds = Math.max(2, Math.min(120, Math.round(clean.seconds)));
+    } else if (name === 'collectBlocks') {
+        if (typeof clean.num === 'number' && Number.isFinite(clean.num)) clean.num = Math.max(1, Math.min(256, Math.round(clean.num)));
+    } else if (name === 'craftRecipe') {
+        if (typeof clean.num === 'number' && Number.isFinite(clean.num)) {
+            if (clean.num <= 0) return { error: 'Refusing craftRecipe with num <= 0.' };
+            clean.num = Math.min(64, Math.round(clean.num));
+        }
+        if (typeof clean.recipe_name === 'string') {
+            const rn = clean.recipe_name.trim().toLowerCase();
+            if (!rn || INVALID_GENERIC_ITEMS.has(rn) || !/^[a-z0-9_]+$/.test(rn))
+                return { error: "Invalid recipe_name " + JSON.stringify(clean.recipe_name) + ": use a specific Minecraft item name (e.g. oak_planks, furnace)." };
+            clean.recipe_name = rn;
+        }
+    }
+    return { params: clean };
+}
 export class MindServerBridge {
     /**
      * @param {object} [options] mindserverPort, socketFactory (tests), env, log, spawnTimeoutMs
@@ -234,6 +259,8 @@ export class MindServerBridge {
                 if (state?.gameplay) this._state_at[name] = Date.now();
                 if (state?.gameplay?.health > 0) this._dead_latched.delete(name);
                 const transitions = healthTransition(this._prev_states[name], state);
+                const picked = inventoryPickupDelta(this._prev_states[name], state);
+                if (picked) this._pushEvent('bot_pickup', name, { items: picked });
                 if (state?.gameplay) this._prev_states[name] = state;
                 for (const t of transitions) {
                     if (t.type === 'bot_died') {

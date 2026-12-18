@@ -149,20 +149,22 @@ export async function buildHouse(bridge, agent, opts = {}) {
         steps.push('collect ' + wood + '_log x' + need.logs_missing + ' -> have ' + (inv[wood + '_log'] ?? 0) + (r.error ? ' (' + r.error + ')' : ''));
     }
     const craft = async (item, num, cond = true) => {
-        if (!cond || cancelled()) return;
+        const count = Math.floor(Number(num));
+        if (!cond || !Number.isFinite(count) || count <= 0 || cancelled()) return;
         const before = inv[item] ?? 0;
-        const r = await run('craftRecipe', { recipe_name: item, num }, 60000);
+        const r = await run('craftRecipe', { recipe_name: item, num: count }, 60000);
         await refresh();
-        steps.push('craft ' + item + ' x' + num + ' -> ' + before + '→' + (inv[item] ?? 0) + (r.error ? ' (' + r.error + ')' : ''));
+        steps.push('craft ' + item + ' x' + count + ' -> ' + before + '→' + (inv[item] ?? 0) + (r.error ? ' (' + r.error + ')' : ''));
     };
     const planks_short = Math.max(0, need.planks_needed - (inv[plan.planks] ?? 0));
-    await craft(plan.planks, Math.min(Math.ceil(planks_short / 4), inv[wood + '_log'] ?? 0), planks_short > 0);
-    await craft('crafting_table', 1, need.need_table);
-    await craft(wood + '_door', 1, need.need_door);
-    if (need.need_furnace) {
-        if (need.need_pickaxe) {
+    const planks_crafts = Math.min(Math.ceil(planks_short / 4), inv[wood + '_log'] ?? 0);
+    await craft(plan.planks, planks_crafts, planks_short > 0 && planks_crafts > 0);
+    await craft('crafting_table', 1, need.need_table && !(inv.crafting_table >= 1));
+    await craft(wood + '_door', 1, need.need_door && !(inv[wood + '_door'] >= 1));
+    if (need.need_furnace && !(inv.furnace >= 1)) {
+        if (need.need_pickaxe && !Object.keys(inv).some(k => /_pickaxe$/.test(k))) {
             await craft('stick', 1, !(inv.stick >= 2));
-            await craft('wooden_pickaxe', 1);
+            await craft('wooden_pickaxe', 1, !Object.keys(inv).some(k => /_pickaxe$/.test(k)));
         }
         if (need.need_cobble > 0 && !cancelled()) {
             progress('mining ' + need.need_cobble + ' stone for the furnace');
@@ -170,7 +172,7 @@ export async function buildHouse(bridge, agent, opts = {}) {
             await refresh();
             steps.push('collect stone x' + need.need_cobble + ' -> cobblestone ' + (inv.cobblestone ?? 0) + (r.error ? ' (' + r.error + ')' : ''));
         }
-        await craft('furnace', 1, (inv.cobblestone ?? 0) >= 8);
+        await craft('furnace', 1, (inv.cobblestone ?? 0) >= 8 && !(inv.furnace >= 1));
     }
     if ((inv[plan.planks] ?? 0) < need.planks_blocks)
         steps.push('WARNING: only ' + (inv[plan.planks] ?? 0) + ' ' + plan.planks + ' for ' + need.planks_blocks + ' blocks; building what I can');

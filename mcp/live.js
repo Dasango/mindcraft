@@ -244,3 +244,17 @@ export function fleeTarget(bot_pos, threat_pos, distance = 16) {
     if (len < 0.001) { dx = 1; dz = 0; } else { dx /= len; dz /= len; }
     return { x: Math.floor(bot_pos.x + dx * distance), y: Math.floor(bot_pos.y), z: Math.floor(bot_pos.z + dz * distance) };
 }
+
+// (T29) Positive item gains between two bot state snapshots. Returns null on first snapshot or when nothing increased.
+export function inventoryPickupDelta(prevState, nextState) {
+    const before = prevState?.inventory?.counts;
+    const after = nextState?.inventory?.counts;
+    if (!before || !after || typeof before !== 'object' || typeof after !== 'object') return null;
+    const gained = {};
+    let any = false;
+    for (const [k, v] of Object.entries(after)) {
+        const diff = (Number(v) || 0) - (Number(before[k]) || 0);
+        if (diff > 0) { gained[k] = diff; any = true; }
+    }
+    return any ? gained : null;
+}

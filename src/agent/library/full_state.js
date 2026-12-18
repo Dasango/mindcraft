@@ -4,6 +4,8 @@ import {
     getNearbyPlayerNames,
     getInventoryCounts,
     getNearbyEntityTypes,
+    getNearbyEntities,
+    getNearbyBlockTypes,
     getBlockAtPosition,
     getFirstBlockAboveHead
 } from "./world.js";
@@ -57,6 +59,28 @@ export function getFullState(agent) {
         activity = { current: 'Idle', kind: 'idle' };
     }
 
+
+    // (mcp, T26) compact view of nearby dropped items and notable resource/utility blocks
+    const droppedMap = new Map();
+    for (const e of getNearbyEntities(bot, 16)) {
+        if (e.name !== 'item' || !e.position) continue;
+        const dropped = e.getDroppedItem?.();
+        let itemName = dropped?.name ?? null;
+        if (!itemName) {
+            const meta = e.metadata?.find(m => m && typeof m === 'object' && typeof m.itemId === 'number');
+            if (meta) itemName = bot.registry.items[meta.itemId]?.name ?? null;
+        }
+        if (!itemName) continue;
+        const cnt = dropped?.count ?? 1;
+        const prev = droppedMap.get(itemName);
+        const posArr = [Math.round(e.position.x), Math.round(e.position.y), Math.round(e.position.z)];
+        if (prev) prev.count += cnt;
+        else droppedMap.set(itemName, { name: itemName, count: cnt, pos: posArr });
+    }
+    const droppedItems = [...droppedMap.values()].sort((a, b) => b.count - a.count).slice(0, 8);
+    const NOTABLE_RE = /(_log|_ore|^stone$|^cobblestone$|^deepslate$|^crafting_table$|^furnace$|^chest$|^coal_block$)/;
+    const notableBlocks = getNearbyBlockTypes(bot, 16).filter(b => NOTABLE_RE.test(b)).slice(0, 10);
+
     const state = {
         name: agent.name,
         gameplay: {
@@ -99,6 +123,8 @@ export function getFullState(agent) {
             humanPlayers: players,
             botPlayers: bots,
             entityTypes: getNearbyEntityTypes(bot).filter(t => t !== 'player' && t !== 'item'),
+            droppedItems,
+            notableBlocks,
         },
         modes: {
             summary: bot.modes.getMiniDocs(),
