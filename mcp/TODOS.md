@@ -460,6 +460,19 @@ Order when we resume (start with T41 on its own):
   guessing: check Mindcraft/Mineflayer tick loop, `full_state` / `state-update` polling cost (e.g. nearby block
   scanning inside `full_state.js` running on every state tick!), pathfinder replanning frequency, physics tick rate,
   or socket/network overhead.
+  - **DONE (approved by David in game 2026-12-19 ~18:50 UTC-5, port 59665: "okey bastante bien").** Root causes, measured live:
+    1. Main cause: the T26 nearby-notable-blocks scan inside `getFullState` (`src/agent/library/full_state.js`) used
+       `getNearbyBlockTypes`/`findBlocks` over every non-air block within 16 blocks and took ~300-360 ms per call. The MindServer
+       state stream polls it every second on the bot's main thread, so physics froze ~350-400 ms once per second.
+       Fix: `getNearbyNotableBlocks` reads chunk section palettes, skips sections without notable blocks and reads raw
+       state ids otherwise (~3-7 ms), caches the result for 5 s while the bot stays within 4 blocks, and falls back to
+       `findBlocks` if the chunk format has no readable sections. Same data as before.
+    2. Secondary: the 50 ms position-packet throttle in `src/utils/mcdata.js` dropped packets while walking and turning
+       (12 dropped in 8 s) and resent the older packet captured when the timer was set. Fix: keep the newest
+       position/position_look and the newest look, and flush them together (merged into `position_look` when both wait).
+    src/ touched: `src/agent/library/full_state.js`, `src/utils/mcdata.js` (the work runs inside the bot process, so mcp/ cannot do it).
+    Test: `mcp/tests/unit/stutter_t41.test.js`. Note: its "fast" test (avg < 25 ms) is timing-sensitive and can fail
+    (25-27 ms) when all unit files run in parallel under load; alone it passes.
 - **T42 Rethink item pickup triggers (no unprompted pickup reflexes).** Picking up an item off the ground must NOT
   blindly trigger a brain reflex on every pickup — otherwise every broken or stray block causes unwanted reactions.
   Observed: David threw a block without saying anything; Mateo said "Claro, aquí tienes" and threw it right back.
@@ -492,6 +505,7 @@ something else and is no longer needed; we verify step by step.
 - 2026-12-17 22:37–22:49 UTC-5, David in game, Mateo solo (port 61678), uncommitted T24/T26–T32 build: most basics improved, wander works but feels laggy/jerky. New bugs recorded as T35–T40: raw `goTo.closeness` error still printed in MC chat, "para" / task change returned `action:null` leaving `collectBlocks` running, `bot_pickup` fired on own wood/crafted furnace causing loops, hallucinated placing crafting table, no answer to "cuántas rocas", endless hitting player in Creative. Mateo stopped cleanly.
 
 - 2026-12-19 10:10–10:29 UTC-5, David in game, Mateo solo (port 49204), T35–T40 build: bot still stutters/lags while walking (not just wander -> T41); throwing a block unprompted made Mateo say "Claro, aquí tienes" and throw it back (-> T42); asked to bring dirt blocks, Mateo came back and stared without giving them, and `come` loses a moving player (-> T43). World closed; T35–T40 + T41–T43 plan committed on develop.
+- 2026-12-19 ~18:45-18:50 UTC-5, David in game, Mateo solo (port 59665), T41 build: movement much smoother, David approved ("okey bastante bien"). He followed David and stopped when he caught up, but said nothing on arrival (-> T43).
 
 ## src/ changes (and why)
 
@@ -511,3 +525,4 @@ something else and is no longer needed; we verify step by step.
 - From earlier work (pre-roadmap): `src/agent/agent.js` — MCP-issued commands do not announce
   themselves / echo results in game chat. `src/process/agent_process.js` — `windowsHide: true`.
 - Step 6 (T07): `src/utils/mcdata.js` — after login, sets the real knockback velocity on the bot's own body (mineflayer divided it by 8000 twice; only the bot process can fix its own physics). `src/agent/agent.js` — the hurt line also carries the bot's and the attacker's positions (the MCP has no other way to know where a human attacker stands).
+- T41: `src/agent/library/full_state.js` - fast palette-based nearby notable-blocks scan with short cache (the old scan blocked the bot's physics ~1/3 s every second). `src/utils/mcdata.js` - position-packet throttle keeps the newest position and look instead of dropping packets. Both run inside the bot process; mcp/ cannot reach them.

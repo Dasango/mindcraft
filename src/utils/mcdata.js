@@ -89,27 +89,44 @@ export function initBot(username) {
     // when mineflayer sends position updates faster than 50ms apart
     let lastPositionUpdate = 0;
     let pendingPositionPacket = null;
+    // (mcp, T41) what is waiting to be sent: the newest position/position_look and the newest look. Before, a packet
+    // that arrived while one was already queued was thrown away, and the queued one was the older packet captured
+    // when the timer was set, so the server (and the player watching) saw stale positions: measured live,
+    // 12 position packets dropped in 8 s of walking and turning.
+    let queuedMove = null; // { name, data } position or position_look
+    let queuedLook = null; // { name, data } look only
     const POSITION_THROTTLE_MS = 50;
     const originalWrite = bot._client.write.bind(bot._client);
+    const flushQueued = () => {
+        pendingPositionPacket = null;
+        const move = queuedMove, look = queuedLook;
+        queuedMove = null; queuedLook = null;
+        if (!move && !look) return;
+        lastPositionUpdate = Date.now();
+        // one packet carries everything: mineflayer reuses one 'lastSent' object, so it holds the newest position and look
+        if (move && look) originalWrite('position_look', move.data);
+        else if (move) originalWrite(move.name, move.data);
+        else originalWrite(look.name, look.data);
+    };
     bot._client.write = function(name, data) {
         if (name === 'position' || name === 'position_look' || name === 'look') {
             const now = Date.now();
             if (now - lastPositionUpdate < POSITION_THROTTLE_MS) {
-                // Queue this packet so the last position update is never lost
+                if (name === 'look') queuedLook = { name, data };
+                else queuedMove = { name, data };
+                // Queue the newest packet so the last position update is never lost
                 if (!pendingPositionPacket) {
-                    pendingPositionPacket = setTimeout(() => {
-                        pendingPositionPacket = null;
-                        lastPositionUpdate = Date.now();
-                        originalWrite(name, data);
-                    }, POSITION_THROTTLE_MS - (now - lastPositionUpdate));
+                    pendingPositionPacket = setTimeout(flushQueued, POSITION_THROTTLE_MS - (now - lastPositionUpdate));
                 }
                 return;
             }
-            lastPositionUpdate = now;
             if (pendingPositionPacket) {
                 clearTimeout(pendingPositionPacket);
                 pendingPositionPacket = null;
             }
+            lastPositionUpdate = now;
+            if ((name === "position" && queuedLook) || (name === "look" && queuedMove)) name = "position_look";
+            queuedMove = null; queuedLook = null;
         }
         return originalWrite(name, data);
     };
