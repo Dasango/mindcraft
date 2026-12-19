@@ -379,7 +379,8 @@ export class Agent {
      */
     async runUserCommand(source, command, message = null) {
         if (command.error) {
-            this.routeResponse(source, command.error);
+            if (source !== 'MCP')
+                this.routeResponse(source, command.error);
             return command.error;
         }
         // MCP callers already receive the result as structured tool output; announcing it in
@@ -511,7 +512,8 @@ export class Agent {
             // where the bot and the attacker were, so the MCP can jump away from the attacker at once (T07)
             const xyz = (p) => p ? [p.x, p.y, p.z].map(v => v.toFixed(1)).join(',') : '-';
             const at = xyz(this.bot.entity.position), from = xyz(source?.position);
-            setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0) + ' at ' + at + ' from ' + from), 60);
+            const creative = source?.type === 'player' && this.bot.players?.[who]?.gamemode === 1 ? ' creative' : '';
+            setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0) + ' at ' + at + ' from ' + from + creative), 60);
         });
         this.bot.on('respawn', () => console.log(this.name, 'game-event respawn - : respawned'));
         this.bot.on('kicked', (reason) => {

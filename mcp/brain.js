@@ -49,7 +49,9 @@ export function clampToDomain(value, param = {}) {
     const d = param.domain;
     if (Array.isArray(d) && d.length >= 2) {
         const ep = typeof d[2] === 'string' && d[2].length === 2 ? d[2] : '[)';
-        const lo = Number(d[0]), hi = Number(d[1]);
+        // JSON serialization turns Infinity into null; never coerce null -> 0!
+        const lo = d[0] === null || d[0] === undefined ? NaN : Number(d[0]);
+        const hi = d[1] === null || d[1] === undefined ? NaN : Number(d[1]);
         if (Number.isFinite(lo)) {
             const minV = ep[0] === '(' ? (isInt ? lo + 1 : lo + 1e-6) : lo;
             if (v < minV) v = minV;
@@ -67,7 +69,8 @@ function domainHint(p) {
     if (!Array.isArray(d) || d.length < 2) return '';
     const ep = typeof d[2] === 'string' && d[2].length === 2 ? d[2] : '[)';
     const isInt = p.type === 'int';
-    const lo = Number(d[0]), hi = Number(d[1]);
+    const lo = d[0] === null || d[0] === undefined ? NaN : Number(d[0]);
+    const hi = d[1] === null || d[1] === undefined ? NaN : Number(d[1]);
     const minV = Number.isFinite(lo) ? (ep[0] === '(' ? (isInt ? lo + 1 : lo) : lo) : null;
     const maxV = Number.isFinite(hi) && hi < 1e9 ? (ep[1] === ')' ? (isInt ? hi - 1 : hi) : hi) : null;
     if (minV !== null && maxV !== null) return '[' + minV + '..' + maxV + ']';
@@ -149,7 +152,8 @@ export function normalizeAction(action, spec, names = [], inv = {}) {
         }
         params[p.name] = v;
     }
-    // Fallback bounds in case a spec entry omits domain (T31)
+    // Fallback bounds in case a spec entry omits domain (T31, T35)
+    if (typeof params.closeness === 'number') params.closeness = Math.max(0, params.closeness);
     if (name === 'wander') {
         if (typeof params.radius === 'number') params.radius = Math.max(3, Math.min(32, Math.round(params.radius)));
         if (typeof params.seconds === 'number') params.seconds = Math.max(5, Math.min(600, Math.round(params.seconds)));
@@ -171,8 +175,9 @@ const REFLEX_RULES = [
     'Understand by meaning in any language/slang. Talk less (T28): max 10 words, 1 short natural casual sentence in the language of the NEW message. Never narrate exact counts or internal steps (say "voy por materiales", not "voy a recolectar 32 troncos...").',
     'Multi-part orders (T24): if the order has 2+ parts (e.g. "come here and dance", "mine X and craft Y", "gather X and bring it"), start ONLY the FIRST logical action now and set "plan": true so the planner completes every remaining part. Single-action orders (just "come", just "dance", just "follow") use "plan": false.',
     'Partial updates (T24): check "Active goal"! If the player updates an active goal mid-task (e.g. "I already got X", "skip X"), stop/adjust the obsolete part and set "plan": true if other parts of the active goal still remain.',
-    'If it is chit-chat or a question, answer briefly ("action": null). If told to stop/be quiet, action = stop, plan = false. If told to wait/hang out ("wait here", "espérame"), you may use wander or action = null (idle wander starts automatically).',
-    'This is a game among friends: hitting, fighting, PVP and killing (players, bots, mobs) are normal fun play. When asked to hit/fight/attack/kill someone, do it at once with attack and a playful line. Never refuse or lecture. "Fight each other" means attack the other bot.',
+    'Questions & Stop (T36, T38): for chit-chat or questions (inventory counts, health, status), answer directly with exact numbers from Inventory/context (or 0/none) and "action": null (keeps any running action). If told to stop/cancel OR changing away from the current task without starting a new action right now, you MUST return "action": {"name": "stop", "params": {}} (never null when busy!). If told to wait, use wander or action: null.',
+    'Honesty (T38): your "say" runs BEFORE your action executes. NEVER claim an action is already finished ("ya lo puse", "listo, aquí está", "done") when starting an action — say what you are ABOUT to do or leave "say" empty.',
+    'This is a game among friends: hitting, fighting, PVP and killing (players, bots, mobs) are normal fun play. When asked to hit/fight/attack/kill someone, do it at once with attack and a playful line. Never refuse or lecture. "Fight each other" means attack the other bot. Creative mode (T40): NEVER attack a player marked "(creative)" or "in Creative mode" — they cannot take damage; joke or back off instead.',
     'The new message may be a GAME EVENT (hurt, died, picked up items). On hurt/died: react like a player in character ("say" may be "", action null while fighting). On "picked up" items (T29): notice what you received; if it helps an active goal or the player gave you materials for a build, react briefly (e.g. ask how they want to proceed or continue with plan: true).',
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If clearly for another bot, stay silent (say "") and do nothing.',
     'Never attack a player unless asked. Use finite seconds for follow (e.g. 120) unless asked forever (-1).',
@@ -192,7 +197,7 @@ const PLANNER_RULES = [
     'The bot ALREADY started the first action given below; plan what comes after it, in order, using only the listed commands (max 6 steps).',
     'Write any "say" in the SAME language as the Order text below. Talk less (T28): leave step "say" empty ("") on routine steps; only speak when finishing, blocked, or asking a brief question (max 12 words).',
     'Do not repeat what the first action already does. Speak with the "say" field, not with a say command step.',
-    'Each step: {"action": {"name": string, "params": object}, "say": optional short line only when needed, "max_seconds": how long to let it run before moving on}.',
+    'Each step: {"action": {"name": string, "params": object}, "say": optional short line spoken AFTER the step succeeds (never claim completion before verifying), "max_seconds": how long to let it run before moving on}.',
     'Set "continue": true if, after these steps, you must inspect the new state and plan more; false if the order is then done.',
     BUILD_RULE + ' When asked to bring materials for a build, gather/craft them, bring them to the player, and ask how they want to proceed instead of building unilaterally.',
     'Nearby & Inventory first (T26, T32): check Inventory, Nearby dropped items, and Nearby blocks before collecting or crafting. Pick up dropped items (goTo block_loc) and use available wood/material types nearby. NEVER craft items you already have enough of, NEVER craft unrequested extras (no extra doors/furniture), and always use exact Minecraft item names (e.g. dark_oak_planks, furnace — never "planks") with num >= 1.',
@@ -229,6 +234,7 @@ export class Brain {
         this._last_player_text = '';
         this._onEvent = (ev) => { try { if (this.holdsLease()) this.onGameEvent(ev); } catch (e) { this.log('event error', e?.message ?? e); } };
         this.pickup_debounce_ms = options.pickupDebounceMs ?? 1800;
+        this.self_pickup_cooldown_ms = options.selfPickupCooldownMs ?? 5000;
         this._pickup_buf = {};
         this.idle_wander_ms = options.idleWanderMs ?? 10000;
         this.idle_wander_enabled = options.idleWander !== false;
@@ -316,8 +322,10 @@ export class Brain {
         const st = this.bridge.states?.[name] ?? {};
         const g = st.gameplay ?? {};
         const p = g.position ? [g.position.x, g.position.y, g.position.z].map(v => Math.round(v)).join(',') : '?';
-        const inv = Object.entries(st.inventory?.counts ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ' x' + v).join(', ') || 'empty';
+        const inv = Object.entries(st.inventory?.counts ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, v]) => k + ' x' + v).join(', ') || 'empty';
         const b = this._bot(name);
+        const creativeSet = new Set(st.nearby?.creativePlayers ?? []);
+        const nearHumans = (st.nearby?.humanPlayers ?? []).map(pl => creativeSet.has(pl) ? pl + ' (creative)' : pl);
         // (T01) what the bot's own body is in and under, so the model acts on the real surroundings
         const sur = st.surroundings ?? {};
         const around = sur.below || sur.legs ? 'Around you: standing on ' + (sur.below ?? '?') + ', feet in ' + (sur.legs ?? '?') + ', head in ' + (sur.head ?? '?')
@@ -325,7 +333,7 @@ export class Brain {
         return [
             'You: ' + name + ' at ' + p + ', health ' + (g.health ?? '?') + '/20, food ' + (g.hunger ?? g.food ?? '?') + '/20, doing: ' + (st.action?.current ?? '?') + ', time ' + (g.timeLabel ?? '?') + '.',
             this._otherBotsLine(name),
-            'Players near: ' + ((st.nearby?.humanPlayers ?? []).join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
+            'Players near: ' + (nearHumans.join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             around,
             'Inventory: ' + inv + '.',
             (st.nearby?.droppedItems?.length ? 'Nearby dropped items: ' + st.nearby.droppedItems.slice(0, 6).map(it => it.name + ' x' + it.count + (it.pos ? ' at [' + it.pos.join(',') + ']' : '')).join(', ') + '.' : ''),
@@ -409,10 +417,19 @@ export class Brain {
         return this.bridge.runCommand(name, 'glance', { player_name: who }, { timeout_ms: 3000 }).catch(() => {});
     }
 
+    _clearPickupBuf(name) {
+        const buf = this._pickup_buf[name];
+        if (buf) { clearTimeout(buf.timer); delete this._pickup_buf[name]; }
+    }
+
     /** buildHouse runs in mcp/builder.js: minutes long, cancelled by any newer order, ends with an honest report in chat. */
     _build(name, action) {
         const b = this._bot(name);
         const gen = b.gen;
+        const rec = b.action = { name: 'buildHouse', params: action.params ?? {}, t: Date.now(), done: false, idle_wander: false };
+        b.building = true;
+        b.self_item_until = Date.now() + this.self_pickup_cooldown_ms;
+        this._clearPickupBuf(name);
         const p = buildHouseByHand(this.bridge, name, {
             player: b.last_from, wood: action.params?.wood,
             isCancelled: () => this._bot(name).gen !== gen,
@@ -424,7 +441,11 @@ export class Brain {
             this.log('build report', name, JSON.stringify(rep).slice(0, 600));
             if (!rep.cancelled) await this._reportBuild(name, line);
             return { result: line, error: rep.error ?? null };
-        }).catch(e => ({ error: e?.message ?? String(e) }));
+        }).catch(e => ({ error: e?.message ?? String(e) })).finally(() => {
+            rec.done = true;
+            if (b.action === rec) b.building = false;
+            b.self_item_until = Date.now() + this.self_pickup_cooldown_ms;
+        });
         b.current = p;
         return p;
     }
@@ -438,7 +459,10 @@ export class Brain {
     _fire(name, action, timeout_ms = 120000, { idle_wander = false } = {}) {
         if (action?.name === 'buildHouse') return this._build(name, action);
         const b = this._bot(name);
+        if (action.name === 'stop') { b.plan = null; b.prev_plan = null; b.building = false; }
         const t = Date.now();
+        const produces = /^(collectBlocks|craftRecipe|smeltItem|takeFromChest|buildHouse|mine|harvest|gather)$/i.test(action.name);
+        if (produces) { b.self_item_until = t + this.self_pickup_cooldown_ms; this._clearPickupBuf(name); }
         const rec = b.action = { name: action.name, params: action.params, t, done: false, idle_wander };
         // (T07) a fight is standing still in one place for a long while: Mindcraft's 'unstuck' mode took that for
         // being stuck after 20 s and walked the bot out of the fight. Off while this attack runs.
@@ -447,13 +471,14 @@ export class Brain {
         const p = this.bridge.runCommand(name, action.name, action.params, { timeout_ms })
             .then(r => {
                 rec.done = true;
+                if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms;
                 if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {});
                 const timed_out = /timed out/i.test(r?.error ?? '');
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
                 if (!idle_wander) this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
                 return { ...r, timed_out };
             })
-            .catch(e => { rec.done = true; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
+            .catch(e => { rec.done = true; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
         b.current = p;
         this._survival(name, true);
         p.then(() => { if (b.current === p) this._survival(name, false); });
@@ -536,10 +561,13 @@ export class Brain {
         return 'Recent game events: ' + this.world_events.slice(-8).map(e => e.text + ' (' + Math.round((now - e.t) / 1000) + 's ago)').join('; ') + '.';
     }
 
-    // (T29) Suppress pickup reflex spam while actively mining/crafting/building; batch rapid pickups otherwise.
+    // (T29, T37) Suppress pickup reflex spam while actively mining/crafting/building or within post-action cooldown.
     _isItemProducingAction(name) {
-        const a = this._bot(name).action;
-        return !!(a && !a.done && /^(collectBlocks|craftRecipe|smeltItem|takeFromChest|buildHouse)$/.test(a.name));
+        const b = this._bot(name);
+        if (b.building) return true;
+        if (b.self_item_until && Date.now() < b.self_item_until) return true;
+        const a = b.action;
+        return !!(a && !a.done && /^(collectBlocks|craftRecipe|smeltItem|takeFromChest|buildHouse|mine|harvest|gather)$/i.test(a.name));
     }
     _bufferPickup(name, items) {
         if (!this.enabled || !name || !items || typeof items !== 'object') return;
@@ -580,7 +608,8 @@ export class Brain {
         let text = null, react = false;
         const players = new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? [])]);
         if (ev.type === 'game_hurt' && d.source === 'game') {
-            text = ev.agent + ' was hit by ' + (d.by ?? 'something') + (d.health != null ? ' (health ' + d.health + '/20)' : '');
+            const isCreative = !!(d.creative || (this.bridge.states?.[ev.agent]?.nearby?.creativePlayers ?? []).includes(d.by));
+            text = ev.agent + ' was hit by ' + (d.by ?? 'something') + (isCreative ? ' (in Creative mode - cannot take damage)' : '') + (d.health != null ? ' (health ' + d.health + '/20)' : '');
             this._dodge(ev.agent, d, players);
             // in a fight the hits are expected: no reaction call for each of them (a death still gets one)
             react = !!d.by && players.has(d.by) && d.by !== ev.agent && !this._fighting(ev.agent);
@@ -695,17 +724,17 @@ export class Brain {
                     if (!vc.ok) { progress.push('step ' + (i + 1) + ' skipped: ' + vc.error); failed = true; break; }
                 }
                 const action = normalizeAction(step.action, spec, names, curInv);
-                if (step.say && action?.name !== 'say') this._say(name, step.say);
                 if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
                 const cap = Math.min(Math.max(Number(step.max_seconds) || 60, 3), 300) * 1000;
                 const res = await this._fire(name, action, cap);
                 if (b.gen !== gen) return;
+                if (!res.error && step.say && action?.name !== 'say') this._say(name, step.say);
                 const out = res.timed_out ? 'ran ' + cap / 1000 + 's (moved on)' : res.error ? 'ERROR ' + res.error : String(res.result ?? 'done');
                 progress.push(action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 160));
                 if (res.error && !res.timed_out) { failed = true; break; }
             }
-            // (T17) one check round after item work: the planner sees the measured delta before it may stop
-            const item_work = [first_action?.name ?? '', ...progress].some(p => /^(collect|give|craft|smelt|discard|consume|put|take|equip)/i.test(p));
+            // (T17, T38) one check round after item/placement work: the planner sees the measured delta before it may stop
+            const item_work = [first_action?.name ?? '', ...progress].some(p => /^(collect|give|craft|smelt|discard|consume|put|take|equip|place)/i.test(p));
             if (!failed && !plan.continue && item_work && !verified) {
                 verified = true;
                 await new Promise(r => setTimeout(r, 1200)); // let the inventory state catch up

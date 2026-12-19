@@ -121,6 +121,7 @@ export function getFullState(agent) {
         },
         nearby: {
             humanPlayers: players,
+            creativePlayers: players.filter(p => bot.players?.[p]?.gamemode === 1),
             botPlayers: bots,
             entityTypes: getNearbyEntityTypes(bot).filter(t => t !== 'player' && t !== 'item'),
             droppedItems,

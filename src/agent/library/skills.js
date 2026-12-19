@@ -1865,6 +1865,10 @@ export async function attackEntity(bot, entity, kill=true) {
      * @example
      * await skills.attackEntity(bot, entity);
      **/
+    if (entity?.type === 'player' && bot.players?.[entity.username]?.gamemode === 1) {
+        log(bot, 'Cannot attack ' + entity.username + ': they are in Creative mode and cannot take damage.');
+        return false;
+    }
 
     let pos = entity.position;
     await equipHighestAttack(bot)

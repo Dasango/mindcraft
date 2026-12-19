@@ -137,37 +137,53 @@ export async function dance(bot, seconds = 15, style = 'mix') {
     return done;
 }
 
-/** Walk freely (keys only, never digs) in a curve for a few seconds; turns away from walls, drops, water and lava. */
-async function freeWalk(bot, ms, turn) {
+/** Walk freely (keys only, never digs) in a smooth curve for a few seconds; steers gently away from obstacles and hazards. */
+async function freeWalk(bot, ms, turnPerSec) {
     let yaw = bot.entity.yaw;
     const until = Date.now() + ms;
+    const tickMs = 65;
+    const stepTurn = turnPerSec * (tickMs / 1000);
+    bot.setControlState('sprint', false);
     bot.setControlState('forward', true);
     let blocked = 0;
+    let jumpTicks = 0;
     while (Date.now() < until && !bot.interrupt_code) {
         const s = stepAhead(bot, yaw);
-        if (s === 'jump') { bot.setControlState('jump', true); }
-        else bot.setControlState('jump', false);
         if (s === 'blocked' || s === 'unsafe') {
-            bot.setControlState('forward', false);
-            yaw += Math.PI / 2 + Math.random() * Math.PI;   // turn away and go on
+            yaw += (turnPerSec >= 0 ? 1 : -1) * (0.45 + Math.random() * 0.35);
             look(bot, yaw, 0);
-            await wait(bot, 200);
-            if (++blocked > 6) break;
-            bot.setControlState('forward', true);
+            if (++blocked >= 4) {
+                bot.setControlState('forward', false);
+                yaw += Math.PI * 0.75;
+                look(bot, yaw, 0);
+                await wait(bot, 120);
+                if (blocked > 8) break;
+                bot.setControlState('forward', true);
+            }
+            await wait(bot, tickMs);
             continue;
         }
-        if (Math.random() < 0.02) { bot.setControlState('jump', true); }          // a random little jump
-        yaw += turn;
+        blocked = 0;
+        if (s === 'jump') {
+            jumpTicks = 3;
+            bot.setControlState('jump', true);
+        } else if (jumpTicks > 0) {
+            if (--jumpTicks === 0) bot.setControlState('jump', false);
+        } else if (Math.random() < 0.008) {
+            jumpTicks = 2;
+            bot.setControlState('jump', true);
+        }
+        yaw += stepTurn;
         look(bot, yaw, 0);
-        await wait(bot, 150);
+        await wait(bot, tickMs);
     }
     bot.setControlState('forward', false);
     bot.setControlState('jump', false);
 }
 
 /**
- * Pass time walking around like a player: strolls to nearby spots, walks in circles and curves, stops to look
- * around, now and then jumps or crouches. Stays within radius of where it started. Never breaks or places blocks.
+ * Pass time walking around like a player: strolls smoothly to nearby spots, walks in fluid curves/circles,
+ * occasionally pauses to look around, jumps or crouches. Stays within radius of where it started. Never breaks or places blocks.
  */
 export async function wander(bot, seconds = 60, radius = 10) {
     seconds = Math.min(Math.max(Number(seconds) || 60, 5), 600);
@@ -184,12 +200,11 @@ export async function wander(bot, seconds = 60, radius = 10) {
         while (Date.now() < until && !bot.interrupt_code) {
             const far = bot.entity.position.distanceTo(start) > radius;
             const roll = Math.random();
-            const kind = far || roll < 0.45 ? 'stroll' : roll < 0.75 ? 'circle' : 'pause';
+            const kind = far || roll < 0.45 ? 'stroll' : roll < 0.85 ? 'circle' : 'pause';
             const left = until - Date.now();
             if (kind === 'stroll') {
-                // to a random spot around the start (back toward it when too far), no long stop at the end
-                const a = Math.random() * Math.PI * 2, d = far ? 2 : 3 + Math.random() * (radius - 3);
-                const goal = new pf.goals.GoalNearXZ(start.x + Math.cos(a) * d, start.z + Math.sin(a) * d, 1);
+                const a = Math.random() * Math.PI * 2, d = far ? 2 : Math.min(radius, 4 + Math.random() * Math.max(1, radius - 4));
+                const goal = new pf.goals.GoalNearXZ(start.x + Math.cos(a) * d, start.z + Math.sin(a) * d, 1.5);
                 let timer = null;
                 try {
                     await Promise.race([
@@ -200,21 +215,19 @@ export async function wander(bot, seconds = 60, radius = 10) {
                 finally { clearTimeout(timer); }
             } else if (kind === 'circle') {
                 const dir = Math.random() < 0.5 ? 1 : -1;
-                const tight = Math.random() < 0.5;     // a small circle or a lazy curve
-                await freeWalk(bot, Math.min(2500 + Math.random() * 3500, left), dir * (tight ? 0.35 : 0.12));
+                const tight = Math.random() < 0.4;     // rad/sec for smooth continuous curve
+                await freeWalk(bot, Math.min(3000 + Math.random() * 2500, left), dir * (tight ? 1.1 : 0.45));
             } else {
-                // stand and look around, sometimes at a player, maybe a crouch or a jump
                 const p = Math.random() < 0.5 ? nearestPlayer(bot) : null;
                 if (p) { try { await bot.lookAt(p.position.offset(0, p.height ?? 1.6, 0)); } catch { /* ignore */ } }
-                else look(bot, bot.entity.yaw + (Math.random() - 0.5) * 2.5, (Math.random() - 0.5) * 0.6);
-                await wait(bot, Math.min(500 + Math.random() * 1200, left));
+                else look(bot, bot.entity.yaw + (Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 0.4);
+                await wait(bot, Math.min(600 + Math.random() * 900, left));
             }
             done[kind]++;
-            // now and then, between segments, a little jump or a crouch, like a bored player
             const extra = Math.random();
-            if (!bot.interrupt_code && extra < 0.2) { bot.setControlState('jump', true); await wait(bot, 250); bot.setControlState('jump', false); }
-            else if (!bot.interrupt_code && extra < 0.35) {
-                for (let i = 0; i < 2 + Math.floor(Math.random() * 3); i++) { bot.setControlState('sneak', i % 2 === 0); await wait(bot, 180); }
+            if (!bot.interrupt_code && kind === 'pause' && extra < 0.25) { bot.setControlState('jump', true); await wait(bot, 220); bot.setControlState('jump', false); }
+            else if (!bot.interrupt_code && kind === 'pause' && extra < 0.45) {
+                for (let i = 0; i < 2; i++) { bot.setControlState('sneak', i % 2 === 0); await wait(bot, 160); }
                 bot.setControlState('sneak', false);
             }
         }

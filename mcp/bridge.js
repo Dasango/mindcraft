@@ -170,6 +170,9 @@ export function resolveStartInput(input = {}, env = {}) {
 const INVALID_GENERIC_ITEMS = new Set(['planks', 'blanks', 'wood', 'log', 'logs', 'stone_brick', 'door', 'pickaxe', 'axe', 'shovel', 'sword']);
 export function sanitizeCommandParams(name, params = {}) {
     const clean = { ...(params ?? {}) };
+    if (typeof clean.closeness === 'number' && Number.isFinite(clean.closeness)) clean.closeness = Math.max(0, clean.closeness);
+    if (typeof clean.search_range === 'number' && Number.isFinite(clean.search_range)) clean.search_range = Math.max(0, clean.search_range);
+    if (typeof clean.distance === 'number' && Number.isFinite(clean.distance)) clean.distance = Math.max(0, clean.distance);
     if (name === 'wander') {
         if (typeof clean.radius === 'number' && Number.isFinite(clean.radius)) clean.radius = Math.max(3, Math.min(32, Math.round(clean.radius)));
         if (typeof clean.seconds === 'number' && Number.isFinite(clean.seconds)) clean.seconds = Math.max(5, Math.min(600, Math.round(clean.seconds)));
@@ -407,6 +410,9 @@ export class MindServerBridge {
             return { result: null, error: `Refusing to send a nameless command (would spam game chat). Got name=${JSON.stringify(name)}.` };
         const bad = findBadParam(params ?? {});
         if (bad) return { result: null, error: `Refusing to send "${name}": param ${bad} is null/undefined/NaN.` };
+        const san = sanitizeCommandParams(name, params ?? {});
+        if (san.error) return { result: null, error: san.error };
+        params = san.params;
         const agent = agent_name ?? this.defaultAgentName();
         if (!agent) return { result: null, error: 'No agent to run the command on. Call start_bot first.' };
         if (!(await this._ensureConnected(3000)))

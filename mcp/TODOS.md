@@ -452,6 +452,25 @@ Most of T26–T32 worked better, but these concrete bugs remain (all logged from
 - **T24 still failing on mid-task changes:** switching from "house" to "just crafting table and furnace" still made
   Mateo lose track and keep chopping wood (tied to T36/T37 and the upcoming T25 thinking module).
 
+### Planned next fixes from David's test with Mateo (2026-12-19 10:29, port 49204, after T35–T40)
+
+Order when we resume (start with T41 on its own):
+- **T41 Investigate and fix laggy / choppy bot movement everywhere (top priority next).** The bot stutters between
+  steps not only during `wander` (T39) but also during normal walking. Diagnose the real root cause before
+  guessing: check Mindcraft/Mineflayer tick loop, `full_state` / `state-update` polling cost (e.g. nearby block
+  scanning inside `full_state.js` running on every state tick!), pathfinder replanning frequency, physics tick rate,
+  or socket/network overhead.
+- **T42 Rethink item pickup triggers (no unprompted pickup reflexes).** Picking up an item off the ground must NOT
+  blindly trigger a brain reflex on every pickup — otherwise every broken or stray block causes unwanted reactions.
+  Observed: David threw a block without saying anything; Mateo said "Claro, aquí tienes" and threw it right back.
+  Only react to a pickup when the player asked for/gave items in context, or the bot itself decided/needed to
+  collect it (otherwise silently record it in inventory/context without firing an unsolicited action).
+- **T43 Upgrade "come here" / follow-until-attention / item delivery.** Currently `goTo` walks to where the player
+  was and stops; if the player keeps walking, the bot gets left behind, and when asked to bring dirt blocks Mateo
+  came back and just stared without handing them over. Upgrade this so the bot follows the moving player until it
+  actually gets their attention (talking in chat, or a gentle nudge/push depending on bot personality/aggressiveness)
+  and completes the delivery (`givePlayer` / handoff) instead of staring.
+
 ## Final challenge — beat the Ender Dragon (David, 2026-12-16 21:23) — `PENDING`, at the very end
 
 Send beto and andy to beat the Ender Dragon, by themselves, starting from scratch. See whether they can do it,
@@ -471,6 +490,8 @@ something else and is no longer needed; we verify step by step.
 - 2026-12-16 21:23 UTC-5, David: the ambiguous-thinking module (T25) is not one step and must be designed carefully (changing task, negotiation, own subgoals). About 30 doors crafted. Communication very bad; they forgot David said he would build the house. Final challenge added: beat the Ender Dragon from scratch, measuring tokens.
 
 - 2026-12-17 22:37–22:49 UTC-5, David in game, Mateo solo (port 61678), uncommitted T24/T26–T32 build: most basics improved, wander works but feels laggy/jerky. New bugs recorded as T35–T40: raw `goTo.closeness` error still printed in MC chat, "para" / task change returned `action:null` leaving `collectBlocks` running, `bot_pickup` fired on own wood/crafted furnace causing loops, hallucinated placing crafting table, no answer to "cuántas rocas", endless hitting player in Creative. Mateo stopped cleanly.
+
+- 2026-12-19 10:10–10:29 UTC-5, David in game, Mateo solo (port 49204), T35–T40 build: bot still stutters/lags while walking (not just wander -> T41); throwing a block unprompted made Mateo say "Claro, aquí tienes" and throw it back (-> T42); asked to bring dirt blocks, Mateo came back and stared without giving them, and `come` loses a moving player (-> T43). World closed; T35–T40 + T41–T43 plan committed on develop.
 
 ## src/ changes (and why)
 
