@@ -124,7 +124,14 @@ test('T37: self-pickup suppressed during active buildHouse and post-craft cooldo
     await sleep(100);
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16 } } });
     await sleep(70);
-    assert.equal(fetch.seen.length, 1, 'pickup while idle after cooldown must fire reflex');
+    // (T42) idle with no recent player chat and no goal: recorded, but no reflex
+    assert.equal(fetch.seen.length, 0, 'stray pickup while idle is recorded silently (T42)');
+    assert.ok(brain._bot('Mateo').history.some(h => /16 cobblestone/.test(h)), 'pickup is remembered');
+    brain._bot('Mateo').last_chat_t = Date.now(); brain._bot('Mateo').last_text = 'guardame el cobblestone'; // player talked about items just now -> the pickup matters
+    delete brain._event_last['pickup|Mateo']; // skip the 2.5 s pickup reaction throttle
+    brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16 } } });
+    await sleep(70);
+    assert.equal(fetch.seen.length, 1, 'pickup after recent player chat fires reflex');
     assert.match(fetch.seen[0].user, /16 cobblestone/);
 });
 

@@ -162,6 +162,7 @@ test('T29 Brain batches rapid pickups into one event and suppresses during activ
     const fetchFn = mockFetch([{ say: 'Gracias por la piedra', action: null, plan: false }]);
     const brain = new Brain(bridge, { apiKey: 'test', enabled: true, fetch: fetchFn, pickupDebounceMs: 40, idleWander: false, log: () => {} });
 
+    brain._bot('Mateo').last_chat_t = Date.now(); brain._bot('Mateo').last_text = 'guarda la piedra'; // (T42) player talked about items recently, so pickups may wake the brain
     // Rapid pickups while idle -> batched into 1 model call
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16 } } });
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16, oak_log: 8 } } });

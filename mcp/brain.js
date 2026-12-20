@@ -173,12 +173,13 @@ const REFLEX_RULES = [
     'You are the instant reflex of NAME, a Minecraft bot playing with human players. A player just spoke (or a game event happened).',
     'Decide the FIRST thing to do right now (it starts immediately, while a planner may think about the rest) and a short reply.',
     'Understand by meaning in any language/slang. Talk less (T28): max 10 words, 1 short natural casual sentence in the language of the NEW message. Never narrate exact counts or internal steps (say "voy por materiales", not "voy a recolectar 32 troncos...").',
+    'Bring/deliver (T43): if asked to bring/give items to a player, collect them if you lack them, otherwise go to the player (goTo {"target":{"player":...}} follows a moving player), and set "plan": true so the planner finishes by handing them over (givePlayer). Just "come" = goTo the player, plan false.',
     'Multi-part orders (T24): if the order has 2+ parts (e.g. "come here and dance", "mine X and craft Y", "gather X and bring it"), start ONLY the FIRST logical action now and set "plan": true so the planner completes every remaining part. Single-action orders (just "come", just "dance", just "follow") use "plan": false.',
     'Partial updates (T24): check "Active goal"! If the player updates an active goal mid-task (e.g. "I already got X", "skip X"), stop/adjust the obsolete part and set "plan": true if other parts of the active goal still remain.',
     'Questions & Stop (T36, T38): for chit-chat or questions (inventory counts, health, status), answer directly with exact numbers from Inventory/context (or 0/none) and "action": null (keeps any running action). If told to stop/cancel OR changing away from the current task without starting a new action right now, you MUST return "action": {"name": "stop", "params": {}} (never null when busy!). If told to wait, use wander or action: null.',
     'Honesty (T38): your "say" runs BEFORE your action executes. NEVER claim an action is already finished ("ya lo puse", "listo, aquí está", "done") when starting an action — say what you are ABOUT to do or leave "say" empty.',
     'This is a game among friends: hitting, fighting, PVP and killing (players, bots, mobs) are normal fun play. When asked to hit/fight/attack/kill someone, do it at once with attack and a playful line. Never refuse or lecture. "Fight each other" means attack the other bot. Creative mode (T40): NEVER attack a player marked "(creative)" or "in Creative mode" — they cannot take damage; joke or back off instead.',
-    'The new message may be a GAME EVENT (hurt, died, picked up items). On hurt/died: react like a player in character ("say" may be "", action null while fighting). On "picked up" items (T29): notice what you received; if it helps an active goal or the player gave you materials for a build, react briefly (e.g. ask how they want to proceed or continue with plan: true).',
+    'The new message may be a GAME EVENT (hurt, died, picked up items). On hurt/died: react like a player in character ("say" may be "", action null while fighting). On "picked up" items (T29, T42): you picked an item up from the ground; it is NOT a request to give it back unless the player asked. React only if it matters for what the player recently asked or an active goal (e.g. they gave you materials, or you were collecting for them); otherwise "say": "" and "action": null.',
     'Use "Recent game events" to judge who a message is for: if a player just hit or interacted with one specific bot and then speaks without a name, it is most likely for that bot. If clearly for another bot, stay silent (say "") and do nothing.',
     'Never attack a player unless asked. Use finite seconds for follow (e.g. 120) unless asked forever (-1).',
     'Dancing (incl. perreo/twerk/shifting) = dance (style "shift" for perreo); if dancing is the ONLY request, plan false, otherwise if combined with another step (e.g. come here and dance), start the first step and set plan true. Casual walking around / passing time = wander (radius 3..32).',
@@ -188,6 +189,8 @@ const REFLEX_RULES = [
     'Multi-bot orders (T06): split work with "Other bots now" without duplicating. Name another bot in "say" to talk to it.',
     'Use "Around you" (T01): get out of water/lava first; under a roof and asked to go out/up -> goToSurface; never dig straight down.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
+    'Memory & finished tasks (T44): lines in "Recent" carry their age; older chat/actions are forgotten. "Active goal: none" means no task is pending. "Past completed facts" already happened: never redo them (e.g. deliver again something already given) unless a NEW message asks for it again. A hit, death or pickup is NOT a new request.',
+    'Reacting to a GAME EVENT (hurt, died) while "Active goal" is none: react to the event itself, in character (comment, look, move away, or nothing). NEVER start, continue or resume an earlier finished action or order (no dancing again, no fetching/giving items again) just because of the event.',
     'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
     'Commands:',
 ].join('\n');
@@ -196,6 +199,7 @@ const PLANNER_RULES = [
     'You plan multi-step work for NAME, a Minecraft bot playing with human players.',
     'The bot ALREADY started the first action given below; plan what comes after it, in order, using only the listed commands (max 6 steps).',
     'Write any "say" in the SAME language as the Order text below. Talk less (T28): leave step "say" empty ("") on routine steps; only speak when finishing, blocked, or asking a brief question (max 12 words).',
+    'Delivery (T43): if the order is to bring/give items to a player: collect/craft them if missing, then goTo {"target":{"player":...}} (it follows a moving player), then givePlayer to that player, with the spoken line on the givePlayer step (said after the handover). Arriving at a player who asked you to come: you may put a short line on that goTo step.',
     'Do not repeat what the first action already does. Speak with the "say" field, not with a say command step.',
     'Each step: {"action": {"name": string, "params": object}, "say": optional short line spoken AFTER the step succeeds (never claim completion before verifying), "max_seconds": how long to let it run before moving on}.',
     'Set "continue": true if, after these steps, you must inspect the new state and plan more; false if the order is then done.',
@@ -207,9 +211,29 @@ const PLANNER_RULES = [
     'Survival (T15): keep doing the order; only step away at health <= 6 with enemies near. Never path through lava or off big drops.',
     'Counts are exact: if the order names a number, the order is done only when "Inventory change since the order" shows that exact amount (or given exactly). Until then set "continue": true.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
+    'Finished means finished (T44): "Past completed facts" already happened; never plan them again unless the Order is a new request for them. After handing items over with givePlayer, the delivery is done: do not collect or give the same items again in the VERIFY round unless the measured inventory change shows less than the ordered amount was given.',
     'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
     'Commands:',
 ].join('\n');
+
+// (T42 follow-up) player chat about items, and lines that claim a handover
+const ITEM_TALK_RE = /\b(tra[ei]\w*|trame\w*|dame|damelo|dale|dar|doy|darte|entreg\w*|toma|tomalo|recog\w*|guard\w*|pasa\w*|pasame|give|giving|gave|bring|hand|take|drop|pick\w*|fetch|gift|regalo|item|items|bloque|bloques|block|blocks)\b/i;
+const HANDOVER_SAY_RE = /(aqu[ií]\s+(tienes|tiene|esta|está|lo tienes|la tienes)|\btoma\b|\btome\b|\bten\b|here you go|here'?s (your|the|a|some)|here is (your|the)|te (lo|la|los|las) (doy|paso|entrego)|para ti)/i;
+// (T44) tiered short-term memory: ages
+export const MEMORY_TTL = {
+    chat_ms: 4 * 60 * 1000,       // player/bot chat lines stay in the active context 4 min
+    event_ms: 2 * 60 * 1000,      // game events (hurt, died, picked up)
+    ephemeral_ms: 75 * 1000,      // momentary actions: dance, goTo, wander, look, stop, moveAway...
+    action_ms: 3 * 60 * 1000,     // other finished actions (collect, craft, give...)
+    prev_plan_ms: 2 * 60 * 1000,  // an interrupted plan can be resumed only within 2 min
+    facts_max: 10,
+};
+const EPHEMERAL_ACTIONS = /^(dance|goTo|wander|lookAt|look|stop|moveAway|follow|glance|goToSurface|setMode)$/i;
+export function ageLabel(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return s < 90 ? s + 's ago' : Math.round(s / 60) + 'm ago';
+}
+const itemsLabel = (items) => Object.entries(items ?? {}).map(([k, v]) => v + ' ' + k).join(', ');
 
 export class Brain {
     constructor(bridge, options = {}) {
@@ -236,8 +260,12 @@ export class Brain {
         this.pickup_debounce_ms = options.pickupDebounceMs ?? 1800;
         this.self_pickup_cooldown_ms = options.selfPickupCooldownMs ?? 5000;
         this._pickup_buf = {};
+        this.pickup_chat_window_ms = options.pickupChatWindowMs ?? 30000; // (T42) recent player chat that can make a pickup relevant
+        this.arrival_notice = options.arrivalNotice !== false;            // (T43)
         this.idle_wander_ms = options.idleWanderMs ?? 10000;
         this.idle_wander_enabled = options.idleWander !== false;
+        this.now = options.now ?? (() => Date.now());   // (T44) injectable clock for memory-age tests
+        this.memory_ttl = { ...MEMORY_TTL, ...(options.memoryTtl ?? {}) };
         bridge.event_listeners?.push(this._onEvent);
     }
 
@@ -269,15 +297,24 @@ export class Brain {
 
     _bot(name) {
         if (this.bots[name]) return this.bots[name];
-        const b = (this.bots[name] = { gen: 0, history: [], plan: null, current: null, last_goal: null, saved: null });
+        const b = (this.bots[name] = { gen: 0, history: [], hist: [], facts: [], plan: null, prev_plan: null, current: null, last_goal: null, saved: null,
+            order_seq: 0, delivered: null, event_cut_t: 0 });
         // (T13) per-bot persistence: what this bot said/heard and was doing comes back after a restart / another day
         const saved = this._loadSaved(name);
-        if (saved) { b.history = saved.history; b.last_goal = saved.last_goal; b.saved = saved; }
+        if (saved) {
+            b.saved = saved; b.last_goal = saved.last_goal;
+            b.facts = saved.facts;
+            // (T44) restored lines keep their saved time; old untimestamped lines count as old (already forgotten)
+            const old_t = saved.saved_at ? Date.parse(saved.saved_at) || 0 : 0;
+            b.hist = saved.history.map((line, i) => ({ t: saved.history_t[i] ?? old_t, line }));
+            b.history = b.hist.map(h => h.line);
+        }
         return b;
     }
     _remember(name, line) {
-        const b = this._bot(name); b.history.push(line);
-        if (b.history.length > 10) b.history.splice(0, b.history.length - 10);
+        const b = this._bot(name); b.history.push(line); b.hist.push({ t: this.now(), line });
+        if (b.history.length > 30) b.history.splice(0, b.history.length - 30);
+        if (b.hist.length > 30) b.hist.splice(0, b.hist.length - 30);
         this._persist(name);
     }
     _loadSaved(name) {
@@ -294,11 +331,79 @@ export class Brain {
         const t = this._persist_timers[name] = setTimeout(() => {
             try {
                 const b = this.bots[name];
-                if (b) store.setMeta(name, 'brain', { history: b.history.slice(-10), last_goal: b.plan?.goal ?? b.last_goal ?? null, saved_at: new Date().toISOString() });
+                if (b) store.setMeta(name, 'brain', { history: b.history.slice(-20), history_t: b.hist.slice(-20).map(h => h.t), facts: b.facts.slice(-this.memory_ttl.facts_max), last_goal: b.plan?.goal ?? b.last_goal ?? null, saved_at: new Date().toISOString() });
             } catch (e) { this.log('persist failed for', name, e?.message ?? e); }
         }, this.persist_delay_ms ?? 1000);
         t.unref?.();
     }
+    /** (T44) notable completed facts: kept beyond the short-term chat TTL, bounded, labeled as past. */
+    _noteFact(name, text) {
+        const b = this._bot(name);
+        b.facts.push({ t: this.now(), text: String(text).slice(0, 140) });
+        if (b.facts.length > this.memory_ttl.facts_max) b.facts.splice(0, b.facts.length - this.memory_ttl.facts_max);
+        this._persist(name);
+    }
+    _factsLine(name) {
+        const b = this._bot(name);
+        if (!b.facts.length) return '';
+        const now = this.now();
+        return 'Past completed facts (already done, do NOT repeat unless asked again): ' + b.facts.map(f => f.text + ' (' + ageLabel(now - f.t) + ')').join(' | ');
+    }
+    /** (T44) active short-term context: only fresh lines, each with its age; ephemeral actions fade fast. */
+    _recentLines(name) {
+        const b = this._bot(name);
+        const now = this.now(), T = this.memory_ttl;
+        const out = [];
+        const noise = [];
+        const PLAYER_CHAT = /^(.+?) \((public|whisper|bot)\): /;
+        for (let i = 0; i < b.hist.length; i++) {
+            const h = b.hist[i];
+            const age = now - h.t;
+            const line = h.line;
+            let ttl;
+            if (/^did /.test(line)) {
+                const act = line.slice(4).split(' ')[0];
+                ttl = EPHEMERAL_ACTIONS.test(act) ? T.ephemeral_ms : T.action_ms;
+            } else if (/^EVENT: /.test(line)) ttl = T.event_ms;
+            else if (/^me: finished /.test(line)) ttl = T.action_ms;
+            else ttl = T.chat_ms;
+            if (age > ttl) continue;
+            let tag = '';
+            // (MM-9) a player line the bot already replied to is marked, so an event is never mistaken for that request again
+            if (PLAYER_CHAT.test(line)) {
+                for (let j = i + 1; j < b.hist.length; j++) {
+                    const nx = b.hist[j].line;
+                    if (nx.startsWith('me (said): ')) { tag = ' [you answered this; it is NOT a new request now]'; break; }
+                    if (PLAYER_CHAT.test(nx)) break;
+                }
+            }
+            // (MM-9) reflex dodges / idle strolls are body noise: listed apart so they never push the conversation out
+            if (/^did goTo \{"target":\{"block_loc"/.test(line) || /^did (wander|moveAway) /.test(line)) { noise.push(line + ' (' + ageLabel(age) + ')'); continue; }
+            out.push(line + ' (' + ageLabel(age) + ')' + tag);
+        }
+        const keep = out.slice(-10);
+        if (noise.length) keep.push('(movement on your own: ' + noise.slice(-2).join('; ') + ')');
+        return keep;
+    }
+    /** (MM-9) the bot's own last words in chat, always shown so it remembers what it just said. */
+    _ownWordsLine(name) {
+        const b = this._bot(name);
+        const now = this.now();
+        const said = b.hist.filter(h => h.line.startsWith('me (said): ') && now - h.t <= this.memory_ttl.chat_ms).slice(-3);
+        if (!said.length) return '';
+        return 'What YOU yourself said in chat recently (newest last): ' + said.map(h => '"' + h.line.slice(11) + '" (' + ageLabel(now - h.t) + ')').join(', ') + '. If asked about what you said, use this.';
+    }
+    /** (T44) prev_plan only counts while fresh, not ephemeral, and the interrupted plan was not finished. */
+    _livePrevPlan(name) {
+        const b = this._bot(name);
+        const p = b.prev_plan;
+        if (!p) return null;
+        if (this.now() - (p.interrupted_at ?? 0) > this.memory_ttl.prev_plan_ms) { b.prev_plan = null; return null; }
+        const rem = p.remaining ?? [];
+        if (!b.plan && rem.length && rem.every(a => EPHEMERAL_ACTIONS.test(a))) { return null; }
+        return p;
+    }
+
     _memoryLines(name) {
         const s = this._bot(name).saved;
         if (!s) return '';
@@ -338,10 +443,12 @@ export class Brain {
             'Inventory: ' + inv + '.',
             (st.nearby?.droppedItems?.length ? 'Nearby dropped items: ' + st.nearby.droppedItems.slice(0, 6).map(it => it.name + ' x' + it.count + (it.pos ? ' at [' + it.pos.join(',') + ']' : '')).join(', ') + '.' : ''),
             (st.nearby?.notableBlocks?.length ? 'Nearby blocks: ' + st.nearby.notableBlocks.slice(0, 10).join(', ') + '.' : ''),
-            (b.plan || b.prev_plan ? 'Active goal: ' + (b.plan ?? b.prev_plan).goal + ((b.plan ?? b.prev_plan).order ? ' (order: "' + String((b.plan ?? b.prev_plan).order).slice(0, 100) + '")' : '') + ((b.plan ?? b.prev_plan).remaining?.length ? ' | remaining: ' + (b.plan ?? b.prev_plan).remaining.join(', ') : '') : 'Active goal: none.'),
+            (() => { const g = b.plan ?? this._livePrevPlan(name); return g ? 'Active goal: ' + g.goal + (g.order ? ' (order: "' + String(g.order).slice(0, 100) + '")' : '') + (g.remaining?.length ? ' | remaining: ' + g.remaining.join(', ') : '') + (b.plan ? '' : ' (interrupted)') : 'Active goal: none.'; })(),
             this._memoryLines(name),
             this._worldEventsLine(),
-            'Recent:' + (b.history.length ? '\n- ' + b.history.slice(-6).join('\n- ') : ' nothing.'),
+            this._factsLine(name),
+            (() => { const r = this._recentLines(name); return 'Recent:' + (r.length ? '\n- ' + r.join('\n- ') : ' nothing recent.'); })(),
+            this._ownWordsLine(name),
             extra,
         ].filter(Boolean).join('\n');
     }
@@ -353,7 +460,7 @@ export class Brain {
         return 'Other bots now: ' + others.map(o => {
             const st = this.bridge.states?.[o] ?? {};
             const ob = this.bots[o];
-            const said = ob?.history?.slice().reverse().find(l => l.startsWith('me (said): '));
+            const said = ob?.hist?.slice().reverse().find(h => h.line.startsWith('me (said): ') && this.now() - h.t <= this.memory_ttl.chat_ms)?.line;
             return o + ' doing ' + (st.action?.current ?? '?') + (ob?.plan ? ' (plan: ' + ob.plan.goal + ')' : '') + (said ? ', last said "' + said.slice(11, 90) + '"' : '');
         }).join('; ') + '.';
     }
@@ -439,7 +546,7 @@ export class Brain {
             this.last_build = rep;
             this._remember(name, 'did buildHouse -> ' + line.slice(0, 160));
             this.log('build report', name, JSON.stringify(rep).slice(0, 600));
-            if (!rep.cancelled) await this._reportBuild(name, line);
+            if (!rep.cancelled) { this._noteFact(name, 'built: ' + line.slice(0, 100)); await this._reportBuild(name, line); }
             return { result: line, error: rep.error ?? null };
         }).catch(e => ({ error: e?.message ?? String(e) })).finally(() => {
             rec.done = true;
@@ -456,7 +563,7 @@ export class Brain {
         catch { this._say(name, line); }
     }
 
-    _fire(name, action, timeout_ms = 120000, { idle_wander = false } = {}) {
+    _fire(name, action, timeout_ms = 120000, { idle_wander = false, reflex_dodge = false } = {}) {
         if (action?.name === 'buildHouse') return this._build(name, action);
         const b = this._bot(name);
         if (action.name === 'stop') { b.plan = null; b.prev_plan = null; b.building = false; }
@@ -476,9 +583,17 @@ export class Brain {
                 const timed_out = /timed out/i.test(r?.error ?? '');
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
                 if (!idle_wander) this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
+                if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() };
+                // (T44) a successful handover is a notable completed fact; the current order counts as delivered
+                if (action.name === 'givePlayer' && !r?.error && !timed_out && !/could not|don't have|do not have|no .* to give|failed/i.test(String(r?.result ?? ''))) {
+                    const who = action.params?.player_name ?? '?';
+                    this._noteFact(name, 'gave ' + (itemsLabel(action.params?.items) || 'items') + ' to ' + who);
+                    b.delivered = { seq: b.order_seq, player: who, items: { ...(action.params?.items ?? {}) }, t: this.now() };
+                    this.log('delivered', name, JSON.stringify(b.delivered));
+                }
                 return { ...r, timed_out };
             })
-            .catch(e => { rec.done = true; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
+            .catch(e => { rec.done = true; if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() }; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
         b.current = p;
         this._survival(name, true);
         p.then(() => { if (b.current === p) this._survival(name, false); });
@@ -500,7 +615,7 @@ export class Brain {
         this._event_last['dodge|' + name] = now;
         const to = fleeTarget(d.at, d.from, 5);
         this.log('dodge', name, 'from', d.by, '->', [to.x, to.y, to.z].join(','));
-        this._fire(name, { name: 'goTo', params: { target: { block_loc: [to.x, to.y, to.z] }, closeness: 2 } }, 10000);
+        this._fire(name, { name: 'goTo', params: { target: { block_loc: [to.x, to.y, to.z] }, closeness: 2 } }, 10000, { reflex_dodge: true });
     }
 
     // (T15) Flee-from-mobs (cowardice) only while the bot has nothing to do: an order is never pulled away by it.
@@ -595,12 +710,79 @@ export class Brain {
             this._event_last[key] = now;
             const agents = this.bridge.agents ?? [];
             if (agents.length && !agents.some(a => a.name === name && a.in_game)) return;
+            const why = this._pickupMatters(name, now);
+            if (!why) { this.log('pickup recorded silently (T42)', text); return; }
+            this.log('pickup matters (T42):', why);
             const from = this._bot(name).last_from ?? 'game';
-            this.handle(name, { kind: 'player_chat', from, text, channel: 'event', routed_to: [name], event: true })
+            this.handle(name, { kind: 'player_chat', from, text: text + ' (picked up from the ground, not necessarily a gift or a request to give it back. Nobody asked you to hand it over: do NOT give it back and NEVER say "here you go" / "toma" / "aqui tienes" unless you are actually running givePlayer for an item the player asked you to bring)', channel: 'event', routed_to: [name], event: true, pickup: true })
                 .catch(e => this.log('pickup reaction failed', e?.message ?? e));
         }, this.pickup_debounce_ms);
         buf.timer.unref?.();
     }
+    /** (T42) A pickup wakes the brain only if it matters: an active goal/plan, the bot busy with item work,
+     *  or a player talked to it recently (within ~30 s). Otherwise it is only remembered. */
+    _pickupMatters(name, now = Date.now()) {
+        const b = this._bot(name);
+        if (b.plan) return 'active plan';
+        const a = b.action;
+        if (a && !a.done && !a.idle_wander) return 'busy with ' + a.name;
+        if (b.last_chat_t && now - b.last_chat_t <= this.pickup_chat_window_ms) {
+            // (T42 follow-up) recent chat alone is not enough: only chat that was about items (give/bring/take/keep...)
+            // and whose order is still open (not already delivered) can make a pickup relevant.
+            if (b.delivered && b.delivered.seq === b.order_seq) return null;
+            if (ITEM_TALK_RE.test(String(b.last_text ?? ''))) return 'recent item-related player chat ' + Math.round((now - b.last_chat_t) / 1000) + 's ago';
+            return null;
+        }
+        return null;
+    }
+
+    _playerOf(action) {
+        return action?.name === 'goTo' && typeof action.params?.target?.player === 'string' ? action.params.target.player : null;
+    }
+
+    /** (T43) after a goTo-player started by the reflex ends, notify on arrival (unless something newer took over). */
+    _arrivalAfter(name, gen, action, promise, from) {
+        const player = this._playerOf(action);
+        if (!player || !this.arrival_notice) return;
+        const b = this._bot(name);
+        const rec = b.action;
+        promise.then(res => {
+            if (b.gen !== gen || b.action !== rec || b.plan) return;
+            if (!res || res.error || res.timed_out) return;
+            return this._arrived(name, player, from, gen);
+        }).catch(e => this.log('arrival notice failed', e?.message ?? e));
+    }
+
+    /** (T43) Look at the player and say a model-written arrival line; if the order was to bring items, hand them over. */
+    async _arrived(name, player, from, gen, { may_give = true } = {}) {
+        const b = this._bot(name);
+        this._glance(name, player);
+        const order = (b.last_text ? (b.last_from ?? from) + ': "' + b.last_text + '"' : '(none)') + (b.delivered && b.delivered.seq === b.order_seq ? ' (ALREADY delivered: ' + itemsLabel(b.delivered.items) + ' given to ' + b.delivered.player + ')' : '');
+        const sys = 'You are ' + name + ', a Minecraft bot. You just reached the player ' + player + ' after going to them. '
+            + 'Let them know you arrived / get their attention in ONE short casual line (max 12 words), in the same language as the last order. Never claim you gave items before handing them over. '
+            + 'If the last order asked you to bring/give/deliver items to them and your Inventory has them, set "give" to those items with exact item names and counts; otherwise "give": null. '
+            + 'Output ONLY JSON: {"say": string, "give": {"item_name": count} | null}';
+        let d = {};
+        try {
+            d = (await this._callModel(this.reflex_model, sys, this._context(name, 'Last order: ' + order), { timeout_ms: 6000, max_tokens: 100 })).data ?? {};
+        } catch (e) { this.log('arrival model failed', name, e?.message ?? e); return null; }
+        if (b.gen !== gen) return null;
+        let give = may_give && d.give && typeof d.give === 'object' && !Array.isArray(d.give) ? d.give : null;
+        if (give && b.delivered && b.delivered.seq === b.order_seq) { this.log('arrival give skipped (T44): order already delivered', name); give = null; }
+        this.log('arrival', name, 'at', player, JSON.stringify({ say: d.say ?? '', give }));
+        if (!give) { this._say(name, d.say); return null; }
+        const spec = await this._commands(name);
+        const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), player])];
+        const act = normalizeAction({ name: 'givePlayer', params: { player_name: player, items: give } }, spec, names, this.bridge.states?.[name]?.inventory?.counts ?? {});
+        if (!act) { this._say(name, d.say); return null; }
+        const res = await this._fire(name, act, 30000);
+        if (b.gen !== gen) return res;
+        // say the model's line only after the handover really happened (T38)
+        if (!res?.error) this._say(name, d.say);
+        else this.log('arrival give failed', name, res.error);
+        return res;
+    }
+
     /** Game events (T22): every one goes into the bots' context; hits by a player and deaths also get a reaction. */
     onGameEvent(ev) {
         if (!this.enabled || !ev?.agent) return;
@@ -616,6 +798,7 @@ export class Brain {
         } else if (ev.type === 'game_died' && d.source === 'game') {
             text = ev.agent + ' died: "' + (d.message ?? 'died') + '"';
             react = true;
+            this._noteFact(ev.agent, 'died: ' + String(d.message ?? 'died').slice(0, 80));
         } else if (ev.type === 'game_respawn' && d.source === 'game') {
             text = ev.agent + ' respawned at the world spawn';
         } else if (ev.type === 'bot_pickup') {
@@ -653,19 +836,24 @@ export class Brain {
         const is_event = entry.channel === 'event';
         const is_bot = entry.channel === 'bot';   // T12: another bot spoke to this one
         b.bot_depth = is_bot ? (entry.depth ?? 1) : 0;
-        if (!is_event && !is_bot) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; }
+        if (!is_event && !is_bot) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; b.last_chat_t = this.now(); b.order_seq++; }
         // a new order supersedes any plan still running; preserve prev_plan so partial updates (T24) keep remaining subtasks
         let gen = (is_event || is_bot) ? b.gen : ++b.gen;
-        const prev_plan = (!is_event && !is_bot && b.plan) ? { ...b.plan, remaining: [...(b.plan.remaining ?? [])] } : null;
+        const prev_plan = (!is_event && !is_bot && b.plan) ? { ...b.plan, remaining: [...(b.plan.remaining ?? [])], interrupted_at: this.now() } : null;
         if (!is_event && !is_bot) { b.plan = null; b.prev_plan = prev_plan; this._cancelIdleWander(name); }
         const spec = await this._commands(name);
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
+        const ev_focus = is_event && !entry.pickup;
         const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : is_bot ? 'the bot ' + entry.from + ' says to you (bot-to-bot chat; answer briefly or do what it asks if it makes sense; say "" if nothing to add): "' + entry.text + '"' : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
         this._glance(name, entry.from);   // T09: turn to whoever spoke/hit at once, while the model thinks
         let reflex;
+        const reflex_sys = REFLEX_RULES.replace('NAME', name) + '\n' + cmds;
+        const reflex_user = this._context(name, 'New message (' + heard + ')'
+            + (ev_focus ? '\nTHIS TURN IS ONLY A REACTION TO THE GAME EVENT ABOVE (' + entry.text + '). Nobody spoke to you now: do NOT answer, accept, or redo any earlier player request from "Recent" (they are past/answered' + (b.delivered && b.delivered.seq === b.order_seq ? '; the last order was ALREADY delivered: ' + itemsLabel(b.delivered.items) + ' given to ' + b.delivered.player : '') + '). React in character to what just happened to you (being hit / dying / respawning): a short comment, complaint, joke, or nothing.' : '')
+            + '\nReply in the language of exactly this text: "' + (is_event ? (this._last_player_text || 'hola') : entry.text) + '"');
         try {
-            reflex = await this._callModel(this.reflex_model, REFLEX_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, 'New message (' + heard + ')\nReply in the language of exactly this text: "' + (is_event ? (this._last_player_text || 'hola') : entry.text) + '"'), { timeout_ms: 6000, max_tokens: 160 });
+            reflex = await this._callModel(this.reflex_model, reflex_sys, reflex_user, { timeout_ms: 6000, max_tokens: 160 });
         } catch (e) {
             this.log('reflex failed for', name, e?.message ?? e);
             this.metrics.push({ bot: name, text: entry.text, error: String(e?.message ?? e).slice(0, 160) });
@@ -675,11 +863,75 @@ export class Brain {
         if (b.gen !== gen) return;           // an even newer message arrived while thinking
         const r = reflex.data ?? {};
         const inv = this.bridge.states?.[name]?.inventory?.counts ?? {};
-        const action = normalizeAction(r.action, spec, names, inv);
+        let action = normalizeAction(r.action, spec, names, inv);
+        // (T44) a game event never restarts an order that was already delivered, and never resumes a finished momentary action
+        let stale_blocked = false;
+        if (is_event && !b.plan) {
+            const deliveredNow = b.delivered && b.delivered.seq === b.order_seq;
+            let redo = deliveredNow && action && (action.name === 'givePlayer'
+                || (/^(collectBlocks|craftRecipe|smeltItem|goTo)$/.test(action.name) && (r.plan || action.name !== 'goTo')));
+            // a finished momentary action (dance, wander...) is not resumed by an event unless the player spoke again after it ended
+            const last = b.last_ephemeral;
+            const resume = action && last && action.name === last.name && EPHEMERAL_ACTIONS.test(action.name) && last.t >= (b.last_chat_t ?? 0);
+            if (!action && r.plan && deliveredNow) redo = true;
+            if (redo || resume) {
+                this.log('event reaction blocked (T44):', redo ? 'order already delivered' : 'would resume finished ' + last.name, name, action.name);
+                action = null; r.plan = false; stale_blocked = true;
+                if (resume && !redo) r.say = r.say;   // the model's reaction line stays; only the stale action is dropped
+            }
+        }
+        // (MM-9) an event reply that just repeats an earlier line of the bot, or that came with a stale action the T44
+        // guard dropped, is not a reaction to the event: ask the model again for a reaction to the event only.
+        if (ev_focus) {
+            const normSay = (x) => String(x ?? '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim();
+            const repeatsOwn = !!normSay(r.say) && b.hist.some(h => h.line.startsWith('me (said): ') && this.now() - h.t <= this.memory_ttl.chat_ms && normSay(h.line.slice(11)) === normSay(r.say));
+            if (stale_blocked || repeatsOwn) {
+                this.log('event reply mismatched (MM-9):', stale_blocked ? 'stale action dropped' : 'repeats own earlier line', name, JSON.stringify(String(r.say ?? '').slice(0, 60)));
+                try {
+                    const fix = await this._callModel(this.reflex_model, reflex_sys, reflex_user
+                        + '\nYour first reaction ("' + String(r.say ?? '').slice(0, 80) + '") wrongly answered/repeated an earlier request. Give a NEW short reaction to ONLY this game event: "' + entry.text + '". Do not repeat earlier lines, do not offer or promise items. "action" must be null or a pure reaction (moveAway/look/wander), "plan": false. Output ONLY the JSON.',
+                        { timeout_ms: 5000, max_tokens: 120 });
+                    const f = fix.data ?? {};
+                    r.say = (normSay(f.say) && normSay(f.say) !== normSay(r.say)) ? f.say : '';
+                    let fa = normalizeAction(f.action, spec, names, inv);
+                    if (fa && (/^(collectBlocks|givePlayer|craftRecipe|smeltItem|goTo|attack)$/.test(fa.name) || (EPHEMERAL_ACTIONS.test(fa.name) && fa.name !== 'moveAway'))) fa = null;
+                    if (stale_blocked || !action) action = fa;
+                    r.plan = false;
+                } catch (e) { this.log('event reply repair failed', name, e?.message ?? e); r.say = repeatsOwn ? '' : r.say; }
+            }
+            // (T40) never attack a Creative player as a reaction to being hit
+            if (action?.name === 'attack' && (/in Creative mode/.test(entry.text) || (this.bridge.states?.[name]?.nearby?.creativePlayers ?? []).includes(action.params?.target?.player ?? entry.from))) action = null;
+        }
+        // (T42 follow-up) a pickup is not a delivery: never hand the picked item over unless an active delivery goal
+        // exists, and never say a handover line ("toma", "aqui tienes", "here you go") without actually giving it.
+        if (entry.pickup) {
+            const deliveredNow = !!(b.delivered && b.delivered.seq === b.order_seq);
+            const openItemOrder = !deliveredNow && !!b.last_chat_t && ITEM_TALK_RE.test(String(b.last_text ?? ''));
+            const activeDelivery = !!b.plan || openItemOrder;
+            if (action?.name === 'givePlayer' && !activeDelivery) {
+                this.log('pickup givePlayer dropped (T42): no active delivery goal', name);
+                action = null; r.plan = false;
+            }
+            if (r.plan && !activeDelivery) r.plan = false;
+            const handoverSay = HANDOVER_SAY_RE.test(String(r.say ?? ''));
+            if (handoverSay && action?.name !== 'givePlayer' && !r.plan && !b.plan) {
+                this.log('pickup phantom handover line dropped (T42):', name, JSON.stringify(String(r.say ?? '').slice(0, 60)));
+                try {
+                    const fix = await this._callModel(this.reflex_model, reflex_sys, reflex_user
+                        + '\nYour first reaction ("' + String(r.say ?? '').slice(0, 80) + '") pretended to hand the item over, but nobody asked for it and you are not giving anything. React ONLY to having picked this up from the ground: a short neutral comment, thanks, or nothing. Never say "toma"/"aqui tienes"/"here you go". "action" must be null, "plan": false. Output ONLY the JSON.',
+                        { timeout_ms: 5000, max_tokens: 120 });
+                    const f = fix.data ?? {};
+                    r.say = (String(f.say ?? '').trim() && !HANDOVER_SAY_RE.test(String(f.say))) ? f.say : '';
+                } catch (e) { this.log('pickup reply repair failed', name, e?.message ?? e); r.say = ''; }
+                action = null; r.plan = false;
+            }
+        }
         if ((is_event || is_bot) && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
         this._say(name, r.say);
         const first = action ? this._fire(name, action) : null;
+        // (T43) a plain "come" (no plan after it): tell the player once the bot really got there
+        if (first && !r.plan && !is_event) this._arrivalAfter(name, gen, action, first, entry.from);
         const metric = { bot: name, from: entry.from, text: entry.text.slice(0, 80), model_ms: reflex.ms, decided_ms: t_decided - t_msg, tokens: reflex.tokens, say: r.say ?? '', action: action ? action.name + ' ' + JSON.stringify(action.params) : null, plan: !!r.plan, at: new Date(t_msg).toISOString() };
         this.metrics.push(metric); if (this.metrics.length > 50) this.metrics.shift();
         this.log('reflex', JSON.stringify(metric));
@@ -687,15 +939,21 @@ export class Brain {
         if (r.plan) this._runPlan(name, gen, entry, action, first, spec, cmds, names, prev_plan).catch(e => this.log('plan error', name, e?.message ?? e));
     }
 
+    _planLooksLikeDelivery() { return true; }   // events after a delivery: any planned item/goTo reaction re-runs it
+
     async _runPlan(name, gen, entry, first_action, first_promise, spec, cmds, names, prev_plan = null) {
         const b = this._bot(name);
+        const is_event = entry.channel === 'event';
         const order = entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): "' + entry.text + '"';
         let progress = [];
+        const gave = [];          // (T44) successful handovers in this plan
         // (T17) inventory at the order: every later round sees the real item delta, not the model's belief
         const inv0 = { ...(this.bridge.states?.[name]?.inventory?.counts ?? {}) };
         const deltaNow = () => inventoryDelta(inv0, this.bridge.states?.[name]?.inventory?.counts ?? {});
         let verified = false;
+        let first_arrival_checked = false;
         for (let round = 0; round < 4; round++) {
+            if (b.gen !== gen) return;
             if (b.gen !== gen) return;
             const prevNote = (round === 0 && prev_plan) ? '\nPrevious interrupted goal: "' + prev_plan.goal + '" (from "' + String(prev_plan.order ?? '').slice(0, 100) + '", remaining: ' + ((prev_plan.remaining ?? []).join(', ') || 'none') + '). If the new message updates/modifies it, keep the remaining parts; if it is a new task, replace it.' : '';
             const extra = 'Order: ' + order + prevNote + '\nFirst action already started: ' + (first_action ? first_action.name + ' ' + JSON.stringify(first_action.params) : 'none')
@@ -712,6 +970,25 @@ export class Brain {
             this.log('plan', name, 'round', round, JSON.stringify(plan).slice(0, 600));
             // the reflex's first action keeps running until it is done (or 25 s), then the plan takes over
             if (round === 0 && first_promise) await (first_action?.name === 'buildHouse' ? first_promise : Promise.race([first_promise, new Promise(r => setTimeout(r, 25000))]));
+            // (T43) the reflex's first action was going to a player and it got there: announce arrival unless the plan hands items over next
+            if (round === 0 && this.arrival_notice && this._playerOf(first_action) && !first_arrival_checked) {
+                first_arrival_checked = true;
+                const fr = await Promise.race([first_promise, Promise.resolve(null)]);
+                const nx = steps[0] ? normalizeAction(steps[0].action, spec, names, this.bridge.states?.[name]?.inventory?.counts ?? {}) : null;
+                if (fr && !fr.error && !fr.timed_out && b.gen === gen && nx?.name !== 'givePlayer') {
+                    await this._arrived(name, this._playerOf(first_action), entry.from, gen, { may_give: !nx });
+                    if (b.gen !== gen) return;
+                }
+            }
+            // (T44) VERIFY round after a delivery that succeeded: a re-planned collect/give of the same items is a repeat, not a fix
+            if (verified && gave.length && steps.length) {
+                const gaveItems = new Set(gave.flatMap(g => Object.keys(g.items)));
+                const repeat = steps.some(st => bare(st?.action?.name) === 'givePlayer' && Object.keys(st?.action?.params?.items ?? {}).some(k => gaveItems.has(k)));
+                if (repeat) {
+                    this.log('verify round repeat of a finished delivery dropped (T44)', name, JSON.stringify(steps).slice(0, 300));
+                    steps.length = 0;
+                }
+            }
             let failed = false;
             for (let i = 0; i < steps.length; i++) {
                 if (b.gen !== gen) return;
@@ -725,10 +1002,24 @@ export class Brain {
                 }
                 const action = normalizeAction(step.action, spec, names, curInv);
                 if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
+                // (T44) never hand over the same items to the same player twice within one plan
+                if (action.name === 'givePlayer' && gave.some(g => g.player === action.params?.player_name && JSON.stringify(g.items) === JSON.stringify(action.params?.items ?? {}))) {
+                    progress.push('step ' + (i + 1) + ' skipped: already gave ' + itemsLabel(action.params?.items) + ' to ' + action.params?.player_name + ' in this order');
+                    this.log('duplicate givePlayer skipped (T44)', name);
+                    continue;
+                }
                 const cap = Math.min(Math.max(Number(step.max_seconds) || 60, 3), 300) * 1000;
                 const res = await this._fire(name, action, cap);
                 if (b.gen !== gen) return;
+                if (action.name === 'givePlayer' && !res.error && !res.timed_out) gave.push({ player: action.params?.player_name, items: { ...(action.params?.items ?? {}) } });
                 if (!res.error && step.say && action?.name !== 'say') this._say(name, step.say);
+                // (T43) a plan step that walked to a player, with no line of its own and no handover right after: announce arrival
+                const reached = this._playerOf(action);
+                if (reached && this.arrival_notice && !res.error && !res.timed_out && !step.say) {
+                    const next = normalizeAction(steps[i + 1]?.action, spec, names, this.bridge.states?.[name]?.inventory?.counts ?? {});
+                    if (next?.name !== 'givePlayer') await this._arrived(name, reached, entry.from, gen, { may_give: !next });
+                    if (b.gen !== gen) return;
+                }
                 const out = res.timed_out ? 'ran ' + cap / 1000 + 's (moved on)' : res.error ? 'ERROR ' + res.error : String(res.result ?? 'done');
                 progress.push(action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 160));
                 if (res.error && !res.timed_out) { failed = true; break; }
@@ -740,9 +1031,9 @@ export class Brain {
                 await new Promise(r => setTimeout(r, 1200)); // let the inventory state catch up
                 continue;
             }
-            if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; this._scheduleIdleWander(name); return; }
+            if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; b.prev_plan = null; this._scheduleIdleWander(name); return; }
         }
-        b.plan = null;
+        b.plan = null; b.prev_plan = null;
     }
 }
 
@@ -767,7 +1058,10 @@ export function chatGate(recent, name, msg, now = Date.now()) {
 export function restoreBrainMemory(rec) {
     const m = rec?.meta?.brain ?? {};
     return {
-        history: Array.isArray(m.history) ? m.history.filter(x => typeof x === 'string').slice(-10) : [],
+        history: Array.isArray(m.history) ? m.history.filter(x => typeof x === 'string').slice(-20) : [],
+        history_t: Array.isArray(m.history_t) ? m.history_t : [],
+        facts: Array.isArray(m.facts) ? m.facts.filter(f => f && typeof f.text === 'string').slice(-10) : [],
+        saved_at: typeof m.saved_at === 'string' ? m.saved_at : null,
         last_goal: typeof m.last_goal === 'string' ? m.last_goal : null,
         personality: rec?.personality ?? null,
         notes: (Array.isArray(rec?.memory) ? rec.memory : []).slice(-5).map(n => String(n?.text ?? n).slice(0, 120)),

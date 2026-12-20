@@ -483,6 +483,64 @@ Order when we resume (start with T41 on its own):
   came back and just stared without handing them over. Upgrade this so the bot follows the moving player until it
   actually gets their attention (talking in chat, or a gentle nudge/push depending on bot personality/aggressiveness)
   and completes the delivery (`givePlayer` / handoff) instead of staring.
+  - **T42 DONE (approved by David in game 2026-12-19, port 59665: "todo bien, todo lo de ahí pasó"; 107/107 unit tests pass).** `mcp/brain.js`: a pickup is always
+    recorded (world events + bot memory), but it wakes the brain only if the bot has an active plan, is busy with a
+    non-idle action, or a player talked to it in the last 30 s; otherwise it is logged as "pickup recorded silently".
+    When it does wake the brain, the event text says the item was picked up from the ground and is not necessarily a gift
+    or a request to give it back, and the reflex rule says the same. T37 self-pickup suppression unchanged. No src/ change.
+  - **T43 DONE (approved by David in game 2026-12-19, port 59665; 107/107 unit tests pass).** Log of 18:47:18: "ven porfa" -> reflex
+    said "¡Voy para allá!" and ran `goTo` player with plan false; nothing ran after arrival (next lines are idle wander).
+    `goToPlayer` already uses `GoalFollow`, so it tracks a moving player (no src/ change).
+    Now, when a goTo-player finishes successfully (reflex "come" with no plan, the reflex's first action of a plan, or a
+    plan step without its own say) and no givePlayer comes right after, the bot looks at the player and a small model call
+    writes the arrival line; if the last order was to bring/deliver items and the bot has them, the model returns them and
+    the bot runs givePlayer, saying the line only after the handover. Reflex/planner rules ask for collect -> goTo player
+    -> givePlayer on bring/deliver orders, with the spoken line on the givePlayer step. No src/ change.
+  - **T44 DONE (approved by David in game 2026-12-19: "Parece que ... se arregló. Así que ya podemos hacer el commit"; 107/107 unit tests pass).** Memory hygiene: completed tasks stay completed, tiered short-term memory with forgetting, 2026-12-19. From David's 19:13-19:15 test (port 59665):
+    - Sand 3x: every delivery plan handed the sand over TWICE. After the givePlayer step succeeded, the T17 VERIFY round asked the planner again and it re-planned collectBlocks -> goTo -> givePlayer (bot log: 6 givePlayer calls for "dame un bloque de arena", "dame otro" and the hit). Then the hit at 19:14:36 made the reflex answer "¡Claro! Voy a buscarte un poco de arena." with collectBlocks + plan, because Recent (last 10 untimestamped lines) still showed the sand request/delivery as if pending.
+    - Stale dance: b.history is a flat list of the last 10 strings with NO timestamps, persisted to mcp/data/bots/Mateo.json across restarts. Hits at 18:48-18:59 (and deaths) re-read "baila" / "did dance" as if current, so Mateo kept answering "a bailar" / "sigamos bailando".
+    - Fix (mcp/brain.js only): (1) memory lines carry timestamps; the active context shows only fresh lines with their age (chat 4 min, events 2 min, other actions 3 min, momentary actions dance/goTo/wander/look/stop 75 s); restored untimestamped lines from older sessions count as forgotten. (2) New bounded notable-facts memory (last 10): successful givePlayer ("gave 1 sand to Alejo28mil"), deaths, finished builds; shown as "Past completed facts (already done, do NOT repeat unless asked again)" and persisted. Momentary actions are never facts. (3) Lifecycle: finished plans clear plan and prev_plan; prev_plan is stamped when interrupted and expires after 2 min, and interrupted momentary-only plans are not shown as active. (4) Verify round after a successful handover drops a re-planned repeat of the same givePlayer; the same givePlayer is never run twice in one plan. (5) Delivery state: after a handover for the current player order, a hit/death/pickup reaction cannot restart collect/give for it, and the T43 arrival hook will not hand over again; a NEW player message starts a new order and works normally. (6) A hit/death does not re-run a finished momentary action (dance, goTo...) unless the player spoke again after it ended; the dodge hop does not count as an action. (7) Reflex/planner rules: events while idle react to the event only, never resume finished actions or redo completed facts. Tests: mcp/tests/unit/fixes_t44_memory.test.js (8). No src/ change.
+  - **T44 follow-up fixes (same commit), 2026-12-19.** (a) After a hit/death, the model answered the old request instead of the
+    event (silent on the hit, "Claro, voy por ella" on the death): event turns now state that nobody spoke, mark answered requests
+    and finished deliveries, and a repeated/ghost line tied to a blocked action is replaced by a reaction to the event only. The
+    context shows the bot's own last 3 chat lines separately so movement lines cannot bury them. (b) A pickup 26 s after a
+    finished dirt delivery woke the brain through the 30 s chat window and produced "¡Aquí tienes tu tierra, amigo!" without
+    giving anything: a pickup now wakes the brain through recent chat only if that chat was about items AND the request is still
+    open; on pickup turns givePlayer/plans are blocked without an active request and ghost handover lines are repaired/suppressed.
+
+### Planned next from David's test with Mateo (2026-12-19 ~20:05, port 59665, after T42-T44)
+
+- **T45 Honest error handling: zero hallucinated progress or excuses.** David said "pon el bloque de diamante y picalo" (place the
+  diamond block and mine it). Mateo ran placeHere, equip netherite_pickaxe, then useOn {tool: netherite_pickaxe, target:
+  diamond_block}, and said "¡Bloque picado, Alejo!". useOn only right-clicks the block (activateBlock), it never digs, so nothing
+  was mined. Asked again ("picalo dije no picaste nada", "picaloooo", "porque no lo picas?", "picalo") it kept using useOn and
+  answered "¡Perdón, voy a darle otra vez!", "¡Ya voy, no me pegues!", "¡Es que es durísimo, dame un segundo!", "¡Estoy en ello,
+  ten paciencia!" while idle-wandering. It had a netherite pickaxe, so the tool was not the problem. Rules: a bot must NEVER lie,
+  make excuses, or claim to be working on something that failed or is not running. Needed: mining must use a digging action
+  (breakBlockAt / collectBlocks), not useOn; action results (success/failure and the real reason) must reach the brain and be
+  checked against the world/inventory before any "done" line; a step "say" must not claim completion of an unverified step; when
+  it cannot do something, say so plainly and why.
+- **T46 Realistic surface / line-of-sight block perception (no X-ray, no digging straight down, no drowning under rivers) + check
+  inventory first.** Asked for sand, Mateo dug straight down through dirt toward a buried sand block; asked for dirt, it went
+  underwater in a river (bot log: collectBlocks dirt at 29.5,61,-67.6 "in:water", digging sand/sandstone down to y 60, then David
+  killed it there). Cause found so far: collectBlock (src/agent/library/skills.js) looks up candidates with
+  world.getNearestBlocksWhere -> bot.findBlocks within 64 blocks, a 3D search that includes buried and underwater blocks, and
+  wanted() only filters type, crop ripeness, earlier failures, plugs, recent deaths and liquid-release danger. There is no
+  exposed/air-adjacent/line-of-sight/surface filter, and blocks under water are allowed (danger is 0 when water does not flow out;
+  it only surfaces for air). The pathfinder then digs toward the chosen block. Also, collectBlock counts only what is gained
+  during the call (have() - have_before), so it never skips mining because the bot already has the item; the brain has
+  prompt rules "check Inventory ... first" (T26/T32) but no code check before collectBlocks. Plan: investigate and redesign block
+  selection/perception so bots only "see" exposed/surface blocks a real player could see (line of sight / air- or water-surface
+  exposed, avoiding underwater/drowning traps); if none are visible, explore/search instead of X-ray mining underground; verify the
+  bot checks its own inventory before mining items it already has. Big item: design it together with the bigger brain/vision work
+  (Step 10, T25 thinking/memory).
+- **T47 Agent-agnostic MCP via opencode (free model as Mateo's brain and test runner).** Connect OpenCode with a free model as an
+  external AI client/brain over our MCP server, to run unit tests and play as Mateo, saving tokens and validating that the
+  Mindcraft MCP is genuinely agent-agnostic. Checked 2026-12-19: opencode-ai 1.19.4 installed via npm; this version has no
+  --yolo flag, the equivalent is --auto (auto-approve permissions not explicitly denied); ~/.config/opencode/opencode.json
+  already registers a local "mindcraft" MCP (node mcp/server.js, MCP_KEEP_BOT_RUNNING=1) and opencode mcp list shows it
+  connected. Open point: our built-in brain turns on whenever an OpenRouter key is reachable (keys.json), so an OpenCode-driven
+  session must run the MCP server with MINDCRAFT_BRAIN=0, otherwise two brains answer the same chat.
 
 ## Final challenge — beat the Ender Dragon (David, 2026-12-16 21:23) — `PENDING`, at the very end
 
@@ -506,6 +564,7 @@ something else and is no longer needed; we verify step by step.
 
 - 2026-12-19 10:10–10:29 UTC-5, David in game, Mateo solo (port 49204), T35–T40 build: bot still stutters/lags while walking (not just wander -> T41); throwing a block unprompted made Mateo say "Claro, aquí tienes" and throw it back (-> T42); asked to bring dirt blocks, Mateo came back and stared without giving them, and `come` loses a moving player (-> T43). World closed; T35–T40 + T41–T43 plan committed on develop.
 - 2026-12-19 ~18:45-18:50 UTC-5, David in game, Mateo solo (port 59665), T41 build: movement much smoother, David approved ("okey bastante bien"). He followed David and stopped when he caught up, but said nothing on arrival (-> T43).
+- 2026-12-19 ~18:50-20:07 UTC-5, David in game, Mateo solo (port 59665), T42-T44 build: T42/T43 approved; sand delivered 3 times after a hit and stale dance resumed after hits (-> T44); after T44 fixes, memory OK. Later: asked to place and mine a diamond block, Mateo only right-clicked it with useOn and claimed/excused progress (-> T45); asked for sand it dug down to buried sand, asked for dirt it went under the river (-> T46). David asked to stop Mateo (token cost) and use OpenCode with a free model as the brain (-> T47). Mateo stopped cleanly via scratch/STOP.
 
 ## src/ changes (and why)
 
