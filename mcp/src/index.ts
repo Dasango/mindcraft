@@ -1,0 +1,3 @@
+/** Public entry point of the typed MCP core (compiled to mcp/dist/). */
+export * from './types/index.js';
+export * from './schemas/brain.js';
