@@ -33,8 +33,8 @@ Read only the section you need. The open TODO list is the local, git-ignored `mc
   `C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe`
   (The system `node` may be v24; use the Node 20 path or set `MINDCRAFT_NODE_EXE`.)
 - Unit tests — from `mcp/`:
-  - `& "C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe" --test "tests/unit/*.test.js"` (verified 2026-12-19: 107 tests, 107 pass)
-  - `npm test` runs the same script, but uses whatever `node` is on PATH (the system `node` is v24), so prefer the Node 20 path above.
+  - `npm test` from `mcp/` (builds the TypeScript in `mcp/src/` with `tsc`, then runs every `tests/unit/*.test.js`; do not use `node --test "tests/unit/*.test.js"`, whose glob does not expand in PowerShell).
+  - Put Node 20 first on PATH (`C:\Users\Desk\.local\node-v20.18.1-win-x64`), because `npm test` uses whatever `node` is on PATH and the system `node` may be v24.
 - Start the MCP server: `node server.js` from `mcp/` with Node 20 (normally spawned by the MCP host). `MINDCRAFT_BRAIN=0` turns the built-in brain off so an external agent can drive the bot alone.
 - Do not start a bot unless David asks for an in-game test.
 - Integration/agent tests: `npm run test:agent` from `mcp/`.

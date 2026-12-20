@@ -2,3 +2,5 @@
 export * from './types/index.js';
 export * from './schemas/brain.js';
 export * from './memory/index.js';
+export * from './state/index.js';
+export * from './perception/index.js';
