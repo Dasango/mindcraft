@@ -17,6 +17,7 @@ import { pathToFileURL } from 'url';
 import { MindServerBridge } from './bridge.js';
 import { brainFromEnv } from './brain.js';
 import { commandsToToolSchemas } from './schema.js';
+import { resolveServerMode, describeServerCapabilities } from './dist/index.js';
 
 const text = (value) => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) });
 const ok = (data) => (data && typeof data === 'object' ? { content: [text(data)], structuredContent: data } : { content: [text(data)] });
@@ -494,15 +495,21 @@ async function main() {
         storeDir: process.env.MINDCRAFT_BOT_STORE_DIR
             ?? path.join(path.dirname(path.resolve(process.argv[1])), 'data', 'bots'),
     });
-    const brain = brainFromEnv(bridge, path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), process.env);
-    console.error(`mindcraft-mcp brain: ${brain.enabled ? 'on' : 'off'} (reflex ${brain.reflex_model}, planner ${brain.planner_model}${brain.api_key ? '' : ', no API key found'})`);
-    if (brain.enabled) bridge.setChatWatch(false); // the brain decides how to react to hits; no blind flee reflex
+    // (T47) MINDCRAFT_BRAIN=0/false/off/no: agent-agnostic mode. The built-in Brain is never
+    // instantiated (no listeners, no lease, no autonomous chat); MCP tools stay fully available.
+    const mode = resolveServerMode(process.env);
+    const brain = mode.brainEnabled
+        ? brainFromEnv(bridge, path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), process.env)
+        : null;
+    if (!brain) console.error(`mindcraft-mcp mode: ${mode.mode} - ${describeServerCapabilities(mode)}`);
+    console.error(brain ? `mindcraft-mcp brain: ${brain.enabled ? 'on' : 'off'} (reflex ${brain.reflex_model}, planner ${brain.planner_model}${brain.api_key ? '' : ', no API key found'})` : 'mindcraft-mcp brain: off (not instantiated)');
+    if (brain?.enabled) bridge.setChatWatch(false); // the brain decides how to react to hits; no blind flee reflex
     // (T19) bots already running (started by another MCP instance, or before a restart): attach at once, and
     // keep looking every 5 s while not connected, so chat and game events reach this instance without a tool call
     const attach = () => { if (!bridge.socket?.connected) bridge._ensureConnected(1500).catch(() => {}); };
     attach();
     setInterval(attach, 5000).unref?.();
-    if (brain.enabled) brain.holdsLease(); // first instance up takes the brain lease; later ones only observe
+    if (brain?.enabled) brain.holdsLease(); // first instance up takes the brain lease; later ones only observe
     const { server } = createServer(bridge, { brain });
     const transport = new StdioServerTransport();
     await server.connect(transport);

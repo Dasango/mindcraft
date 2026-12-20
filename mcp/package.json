@@ -5,6 +5,8 @@
     "description": "Keyless MCP server for MindCraft: drives the bot with native MCP tool calls, no model API keys.",
     "scripts": {
         "start": "node server.js",
+        "prestart": "npm run build",
+        "prepare": "npm run build",
         "test": "node scripts/run-tests.mjs",
         "test:agent": "node tests/agent/run.js",
         "typecheck": "tsc --noEmit",
