@@ -31,3 +31,4 @@ src/mindcraft-py/__pycache__/
 scratch/
 bots/firehose*.jsonl
 sessions/
+mcp/TODOS.md
