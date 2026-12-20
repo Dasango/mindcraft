@@ -1,0 +1,156 @@
+/**
+ * Unified memory facade: Working (RAM, TTL) + Episodic (ring buffer) + Semantic (durable JSON). Phase 2.
+ */
+import type { GameEvent, SemanticCategory, SemanticFact } from '../types/index.js';
+import { WorkingMemory, formatAge } from './working.js';
+import type { Clock, WorkingMemoryOptions } from './working.js';
+import { EpisodicMemory } from './episodic.js';
+import type { EpisodicMemoryOptions } from './episodic.js';
+import { SemanticMemory } from './semantic.js';
+import type { MemoryOpResult, SemanticMemoryOptions } from './semantic.js';
+
+export * from './working.js';
+export * from './episodic.js';
+export * from './semantic.js';
+
+export interface MemoryManagerOptions {
+    bot?: string;
+    now?: Clock;
+    working?: Omit<WorkingMemoryOptions, 'now'>;
+    episodic?: Omit<EpisodicMemoryOptions, 'now'>;
+    semantic?: Omit<SemanticMemoryOptions, 'now' | 'bot'>;
+    /** Directory holding bots/<name>.memory.json. If set (and semantic.filePath is not), semantic memory persists there. */
+    dataDir?: string;
+}
+
+export interface PromptContextOptions {
+    query?: string;
+    /** Max items per section (recent lines, episodes, semantic facts). Default 5 for episodes/facts. */
+    maxItems?: number;
+    /** Top-K semantic facts. Default maxItems ?? 5. */
+    k?: number;
+    categories?: readonly SemanticCategory[];
+    now?: number;
+    /** Max characters of the text block (hard budget). Default 2400. */
+    maxChars?: number;
+}
+
+export interface PromptContext {
+    activeTask: string;
+    recent: string[];
+    ownWords: string[];
+    episodes: string[];
+    semantic: string[];
+    completedDeeds: string[];
+    /** The full compact block to paste into the prompt. */
+    text: string;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+export class MemoryManager {
+    readonly bot: string | undefined;
+    readonly working: WorkingMemory;
+    readonly episodic: EpisodicMemory;
+    readonly semantic: SemanticMemory;
+    private readonly now: Clock;
+
+    constructor(opts: MemoryManagerOptions = {}) {
+        this.bot = opts.bot;
+        this.now = opts.now ?? (() => Date.now());
+        this.working = new WorkingMemory({ ...(opts.working ?? {}), now: this.now });
+        this.episodic = new EpisodicMemory({ ...(opts.episodic ?? {}), now: this.now });
+        const sem: SemanticMemoryOptions = { ...(opts.semantic ?? {}), now: this.now };
+        if (opts.bot !== undefined) sem.bot = opts.bot;
+        if (!sem.filePath && opts.dataDir && opts.bot) sem.filePath = SemanticMemory.defaultPath(opts.bot, opts.dataDir);
+        this.semantic = new SemanticMemory(sem);
+    }
+
+    /** Record a chat line in working memory (tiered TTL) — own words go to the separate utterance list. */
+    noteChat(from: string, text: string, channel: 'public' | 'whisper' | 'bot' = 'public'): void {
+        if (this.bot !== undefined && from === this.bot) { this.working.addOwnUtterance(text); return; }
+        this.working.addConversation(from + ' (' + channel + '): ' + text, { actor: from, channel });
+    }
+
+    /** The bot's own chat line. */
+    noteOwnUtterance(text: string): void {
+        this.working.addOwnUtterance(text);
+    }
+
+    /** Route a game event into working memory (TTL) and the episodic log. */
+    noteGameEvent(ev: GameEvent): void {
+        const msg = ev.message ?? ev.type;
+        if (ev.type === 'chat') { this.noteChat(ev.from ?? '?', msg); this.episodic.record({ kind: 'chat', text: msg, t: ev.t, ...(ev.from ? { actor: ev.from } : {}) }); return; }
+        this.working.addEvent(msg, { t: ev.t });
+        const kind = ev.type === 'game_hurt' ? 'hurt' : ev.type === 'game_died' ? 'death' : ev.type === 'game_respawn' ? 'respawn'
+            : ev.type === 'bot_pickup' ? 'pickup' : 'event';
+        this.episodic.record({ kind, text: msg, t: ev.t });
+    }
+
+    /** A finished action: working memory with tiered TTL + episodic outcome. */
+    noteAction(name: string, params: unknown, ok: boolean, detail?: string, ids: { orderId?: string; taskId?: string } = {}): void {
+        this.working.addAction(name, params);
+        this.episodic.record({ kind: 'action_outcome', text: name + (detail ? ': ' + detail : ''), ok, ...ids });
+    }
+
+    /** Apply a semantic memory operation (validated). */
+    applyMemoryOperation(op: unknown): MemoryOpResult {
+        return this.semantic.apply(op);
+    }
+
+    /** Mark a completed deed durably (dedupe by key). */
+    noteCompletedDeed(key: string, text: string): MemoryOpResult {
+        return this.semantic.write('completed_deed', key, text, { importance: 'core' });
+    }
+
+    buildPromptContext(opts: PromptContextOptions = {}): PromptContext {
+        const now = opts.now ?? this.now();
+        const maxItems = Math.max(0, opts.maxItems ?? 5);
+        const k = Math.max(0, opts.k ?? maxItems);
+
+        const activeTask = this.working.activeTaskLine();
+        const recent = this.working.recentLines(now);
+        const own = this.working.ownUtterances(now);
+        const ownWords = own.map(u => '"' + u.text + '" (' + formatAge(now - u.createdAt) + ')');
+        const episodes = this.episodic.lines(maxItems, now);
+
+        const top = this.semantic.retrieveTopK(opts.query ?? '', {
+            k: k + this.semantic.byCategory('completed_deed', now).length, now,
+            ...(opts.categories ? { categories: opts.categories } : {}),
+        });
+        // completed deeds are always surfaced (bounded), labeled as already done.
+        const deeds = this.semantic.byCategory('completed_deed', now)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, Math.max(maxItems, 1) * 2);
+        const deedIds = new Set(deeds.map(d => d.id));
+        const others = top.filter(f => !deedIds.has(f.id) && f.category !== 'completed_deed').slice(0, k);
+
+        const fmt = (f: SemanticFact) => '[' + f.category + '] ' + clip(f.text, 140) + ' (' + formatAge(now - f.updatedAt) + ')';
+        const completedDeeds = deeds.map(fmt);
+        const semantic = others.map(fmt);
+
+        const lines: string[] = [activeTask];
+        lines.push('Recent:' + (recent.length ? '' : ' nothing recent.'));
+        for (const r of recent) lines.push('- ' + r);
+        if (ownWords.length) {
+            lines.push('What YOU yourself said in chat recently (newest last): ' + ownWords.join(', ') + '. If asked about what you said, use this.');
+        }
+        if (episodes.length) {
+            lines.push('Episode log:');
+            for (const e of episodes) lines.push('- ' + e);
+        }
+        if (completedDeeds.length) {
+            lines.push('Past completed facts (already done, do NOT repeat unless asked again): ' + completedDeeds
+                .map(d => d.replace(/^\[completed_deed\] /, '')).join(' | '));
+        }
+        if (semantic.length) {
+            lines.push('Relevant memories:');
+            for (const s of semantic) lines.push('- ' + s);
+        }
+        let text = lines.join('\n');
+        const budget = opts.maxChars ?? 2400;
+        if (text.length > budget) text = text.slice(0, Math.max(0, budget - 1)) + '…';
+
+        return { activeTask, recent, ownWords, episodes, semantic, completedDeeds, text };
+    }
+}

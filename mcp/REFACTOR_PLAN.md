@@ -155,7 +155,7 @@ Regla general: **cada fase termina con `tsc --noEmit` limpio + 107+ tests unitar
 
 Puertas obligatorias para cualquier entrega de OpenCode:
 1. `tsc --noEmit` sin errores.
-2. `& "C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe" --test "tests/unit/*.test.js"` desde `mcp/` con todos los tests en verde (hoy 107).
+2. `npm test` (runs `scripts/run-tests.mjs` with Node 20 on PATH: `C:\Users\Desk\.local\node-v20.18.1-win-x64`; the `node --test "tests/unit/*.test.js"` glob does not expand in PowerShell) desde `mcp/` con todos los tests en verde (hoy 107).
 3. `git status` / `git diff` revisados por nosotros: que no toque archivos fuera del alcance, ni `src/`, ni haga commit/push.
 4. Nunca aceptar el "terminé, todo bien" de OpenCode sin comprobarlo.
 
