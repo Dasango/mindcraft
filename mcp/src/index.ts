@@ -4,3 +4,5 @@ export * from './schemas/brain.js';
 export * from './memory/index.js';
 export * from './state/index.js';
 export * from './perception/index.js';
+export * from './brain/index.js';
+export * from './execution/index.js';

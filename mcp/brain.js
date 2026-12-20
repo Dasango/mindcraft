@@ -15,6 +15,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import { fleeTarget } from './live.js';
 import { buildHouse as buildHouseByHand, summarize as summarizeBuild } from './builder.js';
+// (Phase 4) typed guardrails compiled from mcp/src (npm run build / npm test build mcp/dist first).
+import { guardReplyAgainstFailures, checkToolMismatchGuard, inventoryFirstSkip } from './dist/index.js';
 
 export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
@@ -591,13 +593,36 @@ export class Brain {
                     b.delivered = { seq: b.order_seq, player: who, items: { ...(action.params?.items ?? {}) }, t: this.now() };
                     this.log('delivered', name, JSON.stringify(b.delivered));
                 }
+                // (Phase 4, T45) keep a structured ActionResult so replies can be checked against real outcomes
+                this._noteActionResult(name, action, r, timed_out);
                 return { ...r, timed_out };
             })
-            .catch(e => { rec.done = true; if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() }; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
+            .catch(e => { rec.done = true; this._noteActionResult(name, action, { error: e?.message ?? String(e) }, false); if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() }; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
         b.current = p;
         this._survival(name, true);
         p.then(() => { if (b.current === p) this._survival(name, false); });
         return p;
+    }
+
+    /** (Phase 4, T45) remember the verified outcome of an action as an ActionResult (last 5 per bot). */
+    _noteActionResult(name, action, r, timed_out) {
+        try {
+            const b = this._bot(name);
+            const resText = String(r?.result ?? '');
+            const softFail = /could not|couldn't|don't have|do not have|no .* (found|to give)|not found|failed|cannot|unable/i.test(resText);
+            let result;
+            if (r?.error && !timed_out) result = { ok: false, error: String(r.error).slice(0, 200), reason: /timed? ?out/i.test(String(r.error)) ? 'timeout' : 'error', retryable: true };
+            else if (softFail && action?.name !== 'say') result = { ok: false, error: resText.replace(/\s+/g, ' ').slice(0, 200), reason: 'no_effect', retryable: true };
+            else result = { ok: true, error: null, reason: null, retryable: false };
+            (b.recent_results ??= []).push({ action: action?.name ?? '', result, t: this.now() });
+            if (b.recent_results.length > 5) b.recent_results.splice(0, b.recent_results.length - 5);
+            if (!result.ok && !timed_out) this.log('action failed (T45)', name, action?.name, JSON.stringify(result.error));
+        } catch { /* never break action flow */ }
+    }
+
+    /** (Phase 4, T45) recent ActionResults of this bot (optionally only those since time t). */
+    _recentResults(name, since = 0) {
+        return (this._bot(name).recent_results ?? []).filter(x => x.t >= since).map(x => x.result);
     }
 
     /** In a fight right now: an attack this brain started that has not ended, or the bot reports an attack. */
@@ -864,6 +889,8 @@ export class Brain {
         const r = reflex.data ?? {};
         const inv = this.bridge.states?.[name]?.inventory?.counts ?? {};
         let action = normalizeAction(r.action, spec, names, inv);
+        // (Phase 4, T45) warn when the reflex picks an action that cannot achieve the order (e.g. useOn to mine)
+        if (action && !is_event) { try { const mm = checkToolMismatchGuard(entry.text, action); if (mm.mismatch) this.log('tool/intent mismatch (T45):', name, mm.hint); } catch { /* ignore */ } }
         // (T44) a game event never restarts an order that was already delivered, and never resumes a finished momentary action
         let stale_blocked = false;
         if (is_event && !b.plan) {
@@ -928,6 +955,8 @@ export class Brain {
         }
         if ((is_event || is_bot) && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
+        // (Phase 4, T45) never claim success in the reflex reply while the latest action failed
+        if (r.say) { try { const g = guardReplyAgainstFailures(String(r.say), this._recentResults(name, this.now() - 60000), action); if (g.repaired) { this.log('phantom success reply repaired (T45):', name, JSON.stringify(String(r.say).slice(0, 60)), '->', g.text); r.say = g.text; } } catch { /* ignore */ } }
         this._say(name, r.say);
         const first = action ? this._fire(name, action) : null;
         // (T43) a plain "come" (no plan after it): tell the player once the bot really got there
@@ -1002,6 +1031,18 @@ export class Brain {
                 }
                 const action = normalizeAction(step.action, spec, names, curInv);
                 if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
+                // (Phase 4, T45) warn on a step whose action cannot achieve the order (e.g. useOn to mine)
+                try { const mm = checkToolMismatchGuard(String(plan.goal ?? '') + ' ' + String(entry.text ?? ''), action); if (mm.mismatch) this.log('plan step tool/intent mismatch (T45):', name, 'step', i + 1, mm.hint); } catch { /* ignore */ }
+                // (Phase 4, T46) inventory first: skip a collectBlocks step when the bot already carries enough
+                if (action.name === 'collectBlocks') {
+                    let sk = null;
+                    try { sk = inventoryFirstSkip(action, this.bridge.states?.[name]?.inventory?.counts ?? {}); } catch { sk = null; }
+                    if (sk?.skip) {
+                        progress.push('step ' + (i + 1) + ' skipped: collectBlocks ' + JSON.stringify(action.params) + ' not needed, ' + sk.reason);
+                        this.log('collectBlocks skipped, inventory first (T46):', name, sk.reason);
+                        continue;
+                    }
+                }
                 // (T44) never hand over the same items to the same player twice within one plan
                 if (action.name === 'givePlayer' && gave.some(g => g.player === action.params?.player_name && JSON.stringify(g.items) === JSON.stringify(action.params?.items ?? {}))) {
                     progress.push('step ' + (i + 1) + ' skipped: already gave ' + itemsLabel(action.params?.items) + ' to ' + action.params?.player_name + ' in this order');
@@ -1012,7 +1053,12 @@ export class Brain {
                 const res = await this._fire(name, action, cap);
                 if (b.gen !== gen) return;
                 if (action.name === 'givePlayer' && !res.error && !res.timed_out) gave.push({ player: action.params?.player_name, items: { ...(action.params?.items ?? {}) } });
-                if (!res.error && step.say && action?.name !== 'say') this._say(name, step.say);
+                if (!res.error && step.say && action?.name !== 'say') {
+                    // (Phase 4, T45) a step line must not claim success if the latest recorded outcome failed
+                    let line = step.say;
+                    try { const g = guardReplyAgainstFailures(String(step.say), this._recentResults(name), action); if (g.repaired) { this.log('phantom success step line repaired (T45):', name, g.reason); line = g.text; } } catch { /* ignore */ }
+                    this._say(name, line);
+                }
                 // (T43) a plan step that walked to a player, with no line of its own and no handover right after: announce arrival
                 const reached = this._playerOf(action);
                 if (reached && this.arrival_notice && !res.error && !res.timed_out && !step.say) {
