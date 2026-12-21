@@ -69,6 +69,7 @@ export function rerouteMiningAction({ orderText = '', openMineOrder = null, acti
 
 const MINE_FAIL_RES = [
     [/don't have right tools to break ([\w]+)|do not have right tools to break ([\w]+)/i, (m) => 'no tengo la herramienta adecuada para romper ' + (m[1] ?? m[2]) + ' (la obsidiana necesita pico de diamante o netherita)'],
+    [/no visible surface ([\w]+) nearby/i, (m) => 'no veo ningún bloque de ' + m[1] + ' en la superficie cerca (los que hay están enterrados o bajo el agua)'],
     [/no (?:more )?([\w]+) nearby to collect/i, (m) => 'no encontré ningún bloque de ' + m[1] + ' cerca'],
     [/could not (?:reach|get to)[^.]*/i, (m) => m[0]],
     [/cannot break|can't break|unable to break/i, () => 'no se pudo romper el bloque'],

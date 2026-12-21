@@ -1,5 +1,6 @@
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
+import { filterSurfaceBlocks, usesSurfaceFilter, noVisibleSurfaceMessage } from "./surface_filter.js";
 import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
@@ -2378,6 +2379,14 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             if (blocks.length > 0 && !isLiquid && blocks.every(block => danger(block) > 0))
                 blocks.push(...world.getNearestBlocksWhere(bot, block => wanted(block) && (!block.position || danger(block) === 0), 64, 24));
         }
+        // (T46) surface gathering (dirt, sand, gravel...): skip buried / underwater blocks and prefer visible ones,
+        // so the bot does not dig down to buried sand or dive into a river for dirt.
+        let surface_none = false;
+        if (usesSurfaceFilter(blockType, blocktypes) && blocks.length > 0) {
+            const sf = filterSurfaceBlocks(bot, blocks);
+            if (sf.selected.length === 0) surface_none = true;
+            blocks = sf.selected;
+        }
         found = blocks.map(block => block.position);
         const distance = (block) => block.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position);
         blocks = blocks.map(block => ({ block, danger: isLiquid ? 0 : danger(block), distance: distance(block) }))
@@ -2427,6 +2436,8 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 log(bot, `Left ${left_for_death.size} ${blockType} alone: you died or twice ran out of air near there a short while ago. Look somewhere else.`);
             if (crop && unripe > 0)
                 log(bot, `No ${gained() === 0 ? '' : 'more '}ripe ${blockType} nearby: what is left is still growing, and was left to.`);
+            else if (surface_none)
+                log(bot, noVisibleSurfaceMessage(blockType));
             else if (gained() === 0)
                 log(bot, `No ${blockType} nearby to collect.`);
             else

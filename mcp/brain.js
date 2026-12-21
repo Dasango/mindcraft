@@ -20,11 +20,13 @@ import { guardReplyAgainstFailures, checkToolMismatchGuard, inventoryFirstSkip }
 import { detectGoalIntent } from './dist/state/honest_errors.js';
 // (T34, T25/T24) 3-layer memory + reactive thinking helpers compiled from mcp/src.
 import { MemoryManager } from './dist/index.js';
-import { normalizeMemoryOps, legacyFactsToOps, deedKey, compactMemoryLines, normalizePlanIntent, noticedValuables, mentionsPlace } from './dist/brain/thinking.js';
+import { normalizeMemoryOps, legacyFactsToOps, deedKey, compactMemoryLines, normalizePlanIntent, noticedValuables, mentionsPlace, inventoryFirstApplies } from './dist/brain/thinking.js';
 import { existsSync } from 'fs';
 // (T45/T48) mining honesty + recent block-change / player-death awareness
 import { rerouteMiningAction, miningFailureReason, miningSucceeded, isExcuseReply, honestMiningLine, miningTargetType } from './world_events.js';
 import { parseDeathMessage } from './live.js';
+// (T07a/T14/T07c) combat helpers: best weapon, nearby dropped gear, fight courage
+import { bestWeaponInInventory, combatPrep, droppedGearLine, shouldKeepFighting, CRITICAL_HEALTH } from './combat_helpers.js';
 
 export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
@@ -551,6 +553,7 @@ export class Brain {
             'Players near: ' + (nearHumans.join(', ') || 'none') + '. Other bots: ' + ((st.nearby?.botPlayers ?? []).join(', ') || 'none') + '. Entities near: ' + ((st.nearby?.entityTypes ?? []).slice(0, 10).join(', ') || 'none') + '.',
             around,
             'Inventory: ' + inv + '.',
+            this._combatGearLine(name),
             (st.nearby?.droppedItems?.length ? 'Nearby dropped items: ' + st.nearby.droppedItems.slice(0, 6).map(it => it.name + ' x' + it.count + (it.pos ? ' at [' + it.pos.join(',') + ']' : '')).join(', ') + '.' : ''),
             (st.nearby?.notableBlocks?.length ? 'Nearby blocks: ' + st.nearby.notableBlocks.slice(0, 10).join(', ') + '.' : ''),
             (() => { const g = b.plan ?? this._livePrevPlan(name); return g ? 'Active goal: ' + g.goal + (g.order ? ' (order: "' + String(g.order).slice(0, 100) + '")' : '') + (g.remaining?.length ? ' | remaining: ' + g.remaining.join(', ') : '') + (b.plan ? '' : ' (interrupted)') : 'Active goal: none.'; })(),
@@ -693,11 +696,31 @@ export class Brain {
         // being stuck after 20 s and walked the bot out of the fight. Off while this attack runs.
         const fight = action.name === 'attack';
         if (fight) this.bridge.setMode?.(name, 'unstuck', false)?.catch?.(() => {});
-        const p = this.bridge.runCommand(name, action.name, action.params, { timeout_ms })
+        if (fight) {
+            b.ordered_fight = true;
+            // (T07c) an ordered fight is not abandoned by cowardice unless health is critical
+            this._combatCourage(name);
+        }
+        let prep = Promise.resolve();
+        if (fight) {
+            // (T07a/T14) equip the best melee weapon, or (bare-handed) pick up a weapon dropped within ~8 blocks, before fighting
+            try {
+                const st = this.bridge.states?.[name] ?? {};
+                const cp = combatPrep(st.inventory?.counts ?? {}, st.nearby?.droppedItems ?? [], st.gameplay?.position ?? null, 8);
+                if (cp.kind === 'equip') {
+                    this.log('equip best weapon (T07a):', name, cp.item);
+                    prep = Promise.resolve(this.bridge.runCommand(name, 'equip', { item_name: cp.item }, { timeout_ms: 5000 })).catch(() => {});
+                } else if (cp.kind === 'pickup' && Array.isArray(cp.pos)) {
+                    this.log('pick up dropped weapon before fight (T07a):', name, cp.item, cp.pos.join(','));
+                    prep = Promise.resolve(this.bridge.runCommand(name, 'goTo', { target: { block_loc: cp.pos }, closeness: 0 }, { timeout_ms: 15000 })).catch(() => {});
+                }
+            } catch (e) { this.log('combat prep failed', e?.message ?? e); }
+        }
+        const p = fight ? prep.then(() => this.bridge.runCommand(name, action.name, action.params, { timeout_ms })) : this.bridge.runCommand(name, action.name, action.params, { timeout_ms })
             .then(r => {
                 rec.done = true;
                 if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms;
-                if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {});
+                if (fight && !(b.action?.name === 'attack' && !b.action.done)) { this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); b.ordered_fight = false; }
                 const timed_out = /timed out/i.test(r?.error ?? '');
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
                 if (!idle_wander) this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
@@ -719,7 +742,7 @@ export class Brain {
                 this._noteActionResult(name, action, r, timed_out);
                 return { ...r, timed_out };
             })
-            .catch(e => { rec.done = true; this._noteActionResult(name, action, { error: e?.message ?? String(e) }, false); if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() }; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); return { error: e?.message ?? String(e) }; });
+            .catch(e => { rec.done = true; this._noteActionResult(name, action, { error: e?.message ?? String(e) }, false); if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() }; if (produces) b.self_item_until = Date.now() + this.self_pickup_cooldown_ms; if (fight && !(b.action?.name === 'attack' && !b.action.done)) { this.bridge.setMode?.(name, 'unstuck', true)?.catch?.(() => {}); b.ordered_fight = false; } return { error: e?.message ?? String(e) }; });
         b.current = p;
         this._survival(name, true);
         p.then(() => { if (b.current === p) this._survival(name, false); });
@@ -764,6 +787,26 @@ export class Brain {
     /** (Phase 4, T45) recent ActionResults of this bot (optionally only those since time t). */
     _recentResults(name, since = 0) {
         return (this._bot(name).recent_results ?? []).filter(x => x.t >= since).map(x => x.result);
+    }
+
+    /** (T07c) ordered fight: cowardice stays off while health > critical (5); at critical health it may flee. */
+    _combatCourage(name) {
+        const b = this._bot(name);
+        if (!b.ordered_fight) return;
+        const hp = this.bridge.states?.[name]?.gameplay?.health;
+        const keep = shouldKeepFighting(hp);
+        if (keep) { if (b.coward) b.coward = false; this.bridge.setMode?.(name, 'cowardice', false)?.catch?.(() => {}); }
+        else { this.log('critical health in ordered fight (T07c):', name, hp, '<=', CRITICAL_HEALTH); this.bridge.setMode?.(name, 'cowardice', true)?.catch?.(() => {}); }
+    }
+
+    /** (T07a/T14) nearby dropped weapons/armor, shown only while combat or a threat is active. */
+    _combatGearLine(name) {
+        const b = this._bot(name);
+        const st = this.bridge.states?.[name] ?? {};
+        const threat = this._fighting(name) || b.ordered_fight || !!b.plan && /attack|kill|fight|mat|pele/i.test(String(b.plan.goal ?? ''))
+            || (b.last_hurt_t && this.now() - b.last_hurt_t < 20000);
+        if (!threat) return '';
+        try { return droppedGearLine(st.inventory?.counts ?? {}, st.nearby?.droppedItems ?? [], st.gameplay?.position ?? null, 8); } catch { return ''; }
     }
 
     /** In a fight right now: an attack this brain started that has not ended, or the bot reports an attack. */
@@ -987,6 +1030,9 @@ export class Brain {
         const players = new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? [])]);
         if (ev.type === 'game_hurt' && d.source === 'game') {
             const isCreative = !!(d.creative || (this.bridge.states?.[ev.agent]?.nearby?.creativePlayers ?? []).includes(d.by));
+            this._bot(ev.agent).last_hurt_t = this.now();
+            if (d.health != null && this.bridge.states?.[ev.agent]?.gameplay) { /* state health is refreshed by the bridge */ }
+            this._combatCourage(ev.agent);
             text = ev.agent + ' was hit by ' + (d.by ?? 'something') + (isCreative ? ' (in Creative mode - cannot take damage)' : '') + (d.health != null ? ' (health ' + d.health + '/20)' : '');
             this._dodge(ev.agent, d, players);
             // in a fight the hits are expected: no reaction call for each of them (a death still gets one)
@@ -1371,7 +1417,10 @@ export class Brain {
                 // (Phase 4, T46) inventory first: skip a collectBlocks step when the bot already carries enough
                 if (action.name === 'collectBlocks') {
                     let sk = null;
-                    try { sk = inventoryFirstSkip(action, this.bridge.states?.[name]?.inventory?.counts ?? {}); } catch { sk = null; }
+                    // (T46 smart) never skip when the player pointed at a specific block or asked to break/mine it
+                    const applies = inventoryFirstApplies(String(entry.text ?? '') + ' ' + String(b.plan?.order ?? ''));
+                    if (!applies.applies) this.log('inventory-first not applied (T46):', name, applies.reason);
+                    try { sk = applies.applies ? inventoryFirstSkip(action, this.bridge.states?.[name]?.inventory?.counts ?? {}) : null; } catch { sk = null; }
                     if (sk?.skip) {
                         progress.push('step ' + (i + 1) + ' skipped: collectBlocks ' + JSON.stringify(action.params) + ' not needed, ' + sk.reason);
                         this.log('collectBlocks skipped, inventory first (T46):', name, sk.reason);

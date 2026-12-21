@@ -189,3 +189,31 @@ export function noticedValuables(notable: readonly unknown[] | null | undefined)
     }
     return out;
 }
+
+/* ---------------- T46 smart inventory-first ---------------- */
+
+const POINTING_RE = /\b(este|esta|ese|esa|aquel|aquella|esto|eso)\b|\bque (puse|puso|acabo de poner|te (puse|muestro|ensen[o]))\b|\b(this|that) block\b|\bi (just )?placed\b|\benfrente\b|\baqui delante\b/i;
+const GATHER_RE = /\b(tra[ei]\w*|tr[aá]eme|dame|consigue\w*|consegu[ií]|recolect\w*|recog\w*|junt\w*|busca\w*|necesit\w*|hazme|crafte\w*|bring|get|collect|fetch|gather|need)\b/i;
+
+function plain(s: string): string {
+    return String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+/** True when the player points at a specific block ("pica este bloque", "el bloque que puse"). */
+export function isPointingAtBlock(text: string): boolean {
+    return POINTING_RE.test(plain(text));
+}
+
+/**
+ * T46 smart inventory-first: skip gathering only when the order asks to get/collect/bring items and the
+ * inventory already has enough. Never skip when the player points at a specific block to break.
+ */
+export function inventoryFirstApplies(orderText: string): { applies: boolean; reason: string } {
+    const t = plain(orderText);
+    if (!t.trim()) return { applies: true, reason: 'no order text' };
+    if (POINTING_RE.test(t)) return { applies: false, reason: 'player points at a specific block' };
+    if (!GATHER_RE.test(t) && /\b(pica|picar|pique|rompe|romper|mina|minar|talar|tala|break|mine|dig|cava)\b/.test(t)) {
+        return { applies: false, reason: 'player asked to break/mine, not to obtain items' };
+    }
+    return { applies: true, reason: 'gather/bring order' };
+}
