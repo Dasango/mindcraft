@@ -69,6 +69,7 @@ Also: `package.json` (scripts/dependencies), `README.md` (setup and host config)
 - **Step 8 (T18)** — `src/agent/commands/actions.js`: `!placeBlockAt(type,x,y,z)` places one block at exact coordinates from inventory (dontCheat); `"air"` breaks it.
 - **Step 9 (T10)** — `src/agent/agent.js`: `cleanKill` prints "Exiting."/"Restarting." only when `narrate_behavior` is on (MCP bots run with it off).
 - **T41** — `src/agent/library/full_state.js`: fast palette-based nearby notable-blocks scan with short cache (replaces costly per-tick block scan). `src/utils/mcdata.js`: position-packet throttle keeps the newest position/look instead of dropping packets.
+- **T48** — `src/agent/agent.js`: prints `<bot> game-event player-died - : <message>` for other players' death messages (Mindcraft only logged the bot's own death), and a throttled `<bot> world-event block_placed|block_broken <name> <x>,<y>,<z>` line for placed/broken blocks within 8 blocks (max 5 lines/s, liquids/plants/leaves ignored), so `mcp/` can know who the bot killed and which block a player just put down, with no model calls.
 
 ## Binding engineering rules
 

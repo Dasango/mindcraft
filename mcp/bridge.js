@@ -13,9 +13,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { io } from 'socket.io-client';
 import { BotStore } from './store.js';
+import { parseBlockChangeLine, RecentBlockChanges } from './world_events.js';
 import { buildHouse as buildHouseByHand } from './builder.js';
 import {
-    parseChatLogLine, parseChatInLine, parseGameEventLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition,
+    parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition,
     parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows,
     scanBandHeight, wanderTarget, fleeTarget, inventoryPickupDelta,
 } from './live.js';
@@ -225,6 +226,7 @@ export class MindServerBridge {
         this._chat_last = {};
         this.chat_listeners = [];
         this.event_listeners = [];       // in-process subscribers to bot events (the brain loop, T22)        // in-process subscribers to player chat (the brain loop, T21)
+        this.block_changes = new RecentBlockChanges({ max: 15, ttl_ms: 30000 });   // (T48) zero-token ring buffer of nearby block changes
         this.log_poll_ms = options.logPollMs ?? 250; // chat latency: how often the bot log is tailed
         this._chat_waiters = [];          // wait_for_chat callers woken by new player chat
         this._public_recent = new Map(); // "public|from|text" -> {t, item}: one inbox entry per public message
@@ -546,6 +548,18 @@ export class MindServerBridge {
         const agent_names = new Set([...this.agents.map(a => a.name), this._spawned_username].filter(Boolean));
         for (const raw of text.split('\n')) {
             const line = raw.replace(/\r$/, '');
+            const pde = parsePlayerDeathLine(line);
+            if (pde) {
+                this._pushEvent('game_player_died', pde.agent, { player: pde.player, killer: pde.killer, message: pde.message, source: 'game' });
+                found++;
+                continue;
+            }
+            const bch = parseBlockChangeLine(line);
+            if (bch) {
+                // (T48) stored silently: no event fan-out, no model call; the brain reads it only when a player speaks
+                this.block_changes.add(bch);
+                continue;
+            }
             const gev = parseGameEventLine(line);
             if (gev) {
                 this._pushEvent(gev.type, gev.agent, { by: gev.by, health: gev.health, message: gev.message, at: gev.at ?? null, from: gev.from ?? null, source: 'game' });

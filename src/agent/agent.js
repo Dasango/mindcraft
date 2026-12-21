@@ -516,6 +516,19 @@ export class Agent {
             setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0) + ' at ' + at + ' from ' + from + creative), 60);
         });
         this.bot.on('respawn', () => console.log(this.name, 'game-event respawn - : respawned'));
+        // (mcp, T48) lightweight nearby block-change log (no model, no tokens): only placed/broken blocks within 8 blocks,
+        // skipping liquids/plants/fire noise, at most 5 lines per second, so "pica este bloque" can name what was just put down.
+        { let win = 0, sent = 0; const noise = /^(air|cave_air|void_air|water|lava|bubble_column|fire|soul_fire|short_grass|tall_grass|grass|fern|large_fern|snow|kelp.*|seagrass|tall_seagrass|.*_leaves)$/;
+          this.bot.on('blockUpdate', (oldB, newB) => { try {
+            if (!oldB?.name || !newB?.name || oldB.name === newB.name || !this.bot.entity) return;
+            const pos = newB.position ?? oldB.position; if (!pos || pos.distanceTo(this.bot.entity.position) > 8) return;
+            const air = (n) => n === 'air' || n === 'cave_air';
+            const placed = air(oldB.name) && !air(newB.name), broken = !air(oldB.name) && air(newB.name);
+            if (!placed && !broken) return;
+            const name = placed ? newB.name : oldB.name; if (noise.test(name) || name === 'water' || name === 'lava') return;
+            const now = Date.now(); if (now - win >= 1000) { win = now; sent = 0; } if (++sent > 5) return;
+            console.log(this.name, 'world-event', placed ? 'block_placed' : 'block_broken', name, pos.x + ',' + pos.y + ',' + pos.z);
+          } catch { /* never disturb the bot */ } }); }
         this.bot.on('kicked', (reason) => {
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);
@@ -532,6 +545,9 @@ export class Agent {
                 }
                 let dimention = this.bot.game.dimension;
                 this.handleMessage('system', `You died at position ${death_pos_text || "unknown"} in the ${dimention} dimension with the final message: '${message}'. Previous actions were stopped and you have respawned.`);
+            } else if (jsonMsg.translate && jsonMsg.translate.startsWith('death.') && !message.startsWith(this.name + ' ')) {
+                // (mcp, T48) another player's death message, so an external brain learns e.g. that it killed someone
+                console.log(this.name, 'game-event player-died - :', message);
             }
         });
         this.bot.on('idle', () => {

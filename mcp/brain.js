@@ -17,6 +17,10 @@ import { fleeTarget } from './live.js';
 import { buildHouse as buildHouseByHand, summarize as summarizeBuild } from './builder.js';
 // (Phase 4) typed guardrails compiled from mcp/src (npm run build / npm test build mcp/dist first).
 import { guardReplyAgainstFailures, checkToolMismatchGuard, inventoryFirstSkip } from './dist/index.js';
+import { detectGoalIntent } from './dist/state/honest_errors.js';
+// (T45/T48) mining honesty + recent block-change / player-death awareness
+import { rerouteMiningAction, miningFailureReason, miningSucceeded, isExcuseReply, honestMiningLine, miningTargetType } from './world_events.js';
+import { parseDeathMessage } from './live.js';
 
 export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
@@ -614,6 +618,25 @@ export class Brain {
             if (r?.error && !timed_out) result = { ok: false, error: String(r.error).slice(0, 200), reason: /timed? ?out/i.test(String(r.error)) ? 'timeout' : 'error', retryable: true };
             else if (softFail && action?.name !== 'say') result = { ok: false, error: resText.replace(/\s+/g, ' ').slice(0, 200), reason: 'no_effect', retryable: true };
             else result = { ok: true, error: null, reason: null, retryable: false };
+            // (T45) Mindcraft reports digging failures as normal output text ("No obsidian nearby to collect.",
+            // "Don't have right tools to break obsidian."): record them as real failures with the factual reason
+            const mineText = (r?.error ? String(r.error) + ' ' : '') + resText;
+            const mineFail = timed_out ? null : miningFailureReason(action?.name, mineText);
+            const isAirBreak = action?.name !== 'placeBlockAt' || action?.params?.type === 'air';
+            if (mineFail && isAirBreak) {
+                result = { ok: false, error: mineFail, reason: /herramienta/.test(mineFail) ? 'missing_tool' : /encontr/.test(mineFail) ? 'not_found' : 'no_effect', retryable: true };
+                b.mine_issue = { reason: mineFail, target: miningTargetType(action, b.open_mine?.text ?? ''), action: action?.name, t: this.now() };
+                this.log('mining failed (T45):', name, action?.name, JSON.stringify(mineFail));
+            } else if (isAirBreak && !timed_out && !r?.error && miningSucceeded(action?.name, resText)) {
+                b.mine_issue = null; b.open_mine = null;
+            } else if (action?.name === 'useOn' && b.open_mine && /used \w+ on /i.test(resText)) {
+                b.mine_issue = { reason: 'useOn solo hizo clic derecho y no rompió el bloque', target: miningTargetType(action, b.open_mine.text), action: 'useOn', t: this.now() };
+            }
+            // (T48) the attack result itself says the player died ("Successfully killed player.")
+            if (action?.name === 'attack' && !r?.error && /successfully killed/i.test(resText)) {
+                const victim = action.params?.target?.player;
+                if (victim) this._playerDied(name, { player: victim, killer: name, message: victim + ' was killed by ' + name, source: 'attack_result' });
+            }
             (b.recent_results ??= []).push({ action: action?.name ?? '', result, t: this.now() });
             if (b.recent_results.length > 5) b.recent_results.splice(0, b.recent_results.length - 5);
             if (!result.ok && !timed_out) this.log('action failed (T45)', name, action?.name, JSON.stringify(result.error));
@@ -808,6 +831,36 @@ export class Brain {
         return res;
     }
 
+    /** (T48) a player died. If this bot killed them, stop attacking/chasing that player, note it, and react once. */
+    _playerDied(name, d) {
+        const victim = d?.player;
+        if (!victim || victim === name) return;
+        const b = this._bot(name);
+        const key = 'pdeath|' + name + '|' + victim, now = Date.now();
+        const duplicate = now - (this._event_last[key] ?? -1e12) < 8000;   // same death seen via death message and attack result
+        if (!duplicate) this._event_last[key] = now;
+        const byMe = d.killer === name;
+        const text = victim + ' died' + (d.killer ? ' (' + (byMe ? 'killed by you, ' + name : 'killed by ' + d.killer) + ')' : '') + ': "' + String(d.message ?? '').slice(0, 120) + '"';
+        this.world_events.push({ t: now, agent: name, text });
+        this._remember(name, 'EVENT: ' + text);
+        this.log('event', name, text);
+        if (!byMe) return;
+        if (!duplicate) this._noteFact(name, 'killed ' + victim);
+        b.last_kill = { player: victim, t: this.now() };
+        const a = b.action;
+        const chasing = a && !a.done && (a.name === 'attack' || a.name === 'follow') && (!a.params?.target?.player || a.params.target.player === victim);
+        if (chasing) {
+            this.log('kill: stopping', a.name, 'on', victim, name);
+            this.bridge.runCommand(name, 'stop', {}, { timeout_ms: 8000 }).catch(() => {});
+        }
+        if (b.plan && /attack|kill|fight|mat/i.test(String(b.plan.goal ?? ''))) b.plan = null;
+        if (duplicate) return;
+        const in_game = (this.bridge.agents ?? []).filter(x => x.in_game).map(x => x.name);
+        if (!in_game.includes(name)) return;
+        setTimeout(() => this.handle(name, { kind: 'player_chat', from: victim, text: 'GAME EVENT: you just killed ' + victim + ' ("' + String(d.message ?? '') + '"). The fight with ' + victim + ' is over: do not keep attacking or chasing them.', channel: 'event', routed_to: [name], event: true, kill: true })
+            .catch(e => this.log('kill reaction failed', e?.message ?? e)), 300);
+    }
+
     /** Game events (T22): every one goes into the bots' context; hits by a player and deaths also get a reaction. */
     onGameEvent(ev) {
         if (!this.enabled || !ev?.agent) return;
@@ -826,6 +879,10 @@ export class Brain {
             this._noteFact(ev.agent, 'died: ' + String(d.message ?? 'died').slice(0, 80));
         } else if (ev.type === 'game_respawn' && d.source === 'game') {
             text = ev.agent + ' respawned at the world spawn';
+        } else if (ev.type === 'game_player_died' && d.source === 'game') {
+            const parsed = d.player ? d : { ...(parseDeathMessage(d.message) ?? {}), ...d };
+            this._playerDied(ev.agent, parsed);
+            return;
         } else if (ev.type === 'bot_pickup') {
             this._bufferPickup(ev.agent, d.items);
             return;
@@ -870,11 +927,19 @@ export class Brain {
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
         const ev_focus = is_event && !entry.pickup;
+        // (T45) remember an open mining order so follow-ups ("pero picalo", "eres un mentiroso") still reroute useOn
+        if (!is_event && !is_bot) {
+            if (detectGoalIntent(entry.text) === 'mine') b.open_mine = { text: String(entry.text).slice(0, 160), t: this.now() };
+            else if (b.open_mine && this.now() - b.open_mine.t > 120000) b.open_mine = null;
+        }
+        // (T48) recent nearby block placements, read from the zero-token buffer only when a player speaks
+        const recentBlocks = (!is_event && !is_bot) ? (this.bridge.block_changes?.promptLine?.(name, Date.now()) ?? '') : '';
+        const mineIssueLine = b.mine_issue && this.now() - b.mine_issue.t < 120000 ? 'LAST MINING ATTEMPT FAILED (real result): ' + b.mine_issue.reason + '. If asked about it, say this plainly; never claim you are mining, that it takes time, or that the block is too hard.' : '';
         const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : is_bot ? 'the bot ' + entry.from + ' says to you (bot-to-bot chat; answer briefly or do what it asks if it makes sense; say "" if nothing to add): "' + entry.text + '"' : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
         this._glance(name, entry.from);   // T09: turn to whoever spoke/hit at once, while the model thinks
         let reflex;
         const reflex_sys = REFLEX_RULES.replace('NAME', name) + '\n' + cmds;
-        const reflex_user = this._context(name, 'New message (' + heard + ')'
+        const reflex_user = this._context(name, [(recentBlocks || mineIssueLine) ? [recentBlocks, mineIssueLine].filter(Boolean).join('\n') + '\n' : '', 'New message (' + heard + ')'].join('')
             + (ev_focus ? '\nTHIS TURN IS ONLY A REACTION TO THE GAME EVENT ABOVE (' + entry.text + '). Nobody spoke to you now: do NOT answer, accept, or redo any earlier player request from "Recent" (they are past/answered' + (b.delivered && b.delivered.seq === b.order_seq ? '; the last order was ALREADY delivered: ' + itemsLabel(b.delivered.items) + ' given to ' + b.delivered.player : '') + '). React in character to what just happened to you (being hit / dying / respawning): a short comment, complaint, joke, or nothing.' : '')
             + '\nReply in the language of exactly this text: "' + (is_event ? (this._last_player_text || 'hola') : entry.text) + '"');
         try {
@@ -891,6 +956,18 @@ export class Brain {
         let action = normalizeAction(r.action, spec, names, inv);
         // (Phase 4, T45) warn when the reflex picks an action that cannot achieve the order (e.g. useOn to mine)
         if (action && !is_event) { try { const mm = checkToolMismatchGuard(entry.text, action); if (mm.mismatch) this.log('tool/intent mismatch (T45):', name, mm.hint); } catch { /* ignore */ } }
+        // (T45) a right-click action never breaks a block: reroute it to a real digging action, or block it
+        if (action && !is_event) {
+            try {
+                const rr = rerouteMiningAction({ orderText: entry.text, openMineOrder: b.open_mine?.text ?? null, action, recentPlaced: this.bridge.block_changes?.recent?.(name, Date.now(), 'placed') ?? [] });
+                if (rr.rerouted) { this.log('mining rerouted (T45):', name, rr.from, '->', rr.action.name, JSON.stringify(rr.action.params), '(' + rr.why + ')'); action = rr.action; }
+                else if (rr.blocked) {
+                    this.log('mining action blocked (T45):', name, rr.reason);
+                    action = null;
+                    b.mine_issue = { reason: rr.reason, target: miningTargetType(null, b.open_mine?.text ?? entry.text), action: rr.from, t: this.now() };
+                }
+            } catch (e) { this.log('mining reroute error', e?.message ?? e); }
+        }
         // (T44) a game event never restarts an order that was already delivered, and never resumes a finished momentary action
         let stale_blocked = false;
         if (is_event && !b.plan) {
@@ -956,6 +1033,13 @@ export class Brain {
         if ((is_event || is_bot) && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
         // (Phase 4, T45) never claim success in the reflex reply while the latest action failed
+        // (T45) after a mining attempt that did not break the block, an excuse ("tarda", "es muy dura", "estoy en ello")
+        // is replaced by the real reason; the reply before the action runs ("ahí voy") is left alone unless it is an excuse
+        if (r.say && !is_event && b.mine_issue && this.now() - b.mine_issue.t < 120000 && isExcuseReply(r.say)) {
+            const honest = honestMiningLine(b.mine_issue);
+            this.log('mining excuse replaced (T45):', name, JSON.stringify(String(r.say).slice(0, 60)), '->', honest);
+            r.say = honest;
+        }
         if (r.say) { try { const g = guardReplyAgainstFailures(String(r.say), this._recentResults(name, this.now() - 60000), action); if (g.repaired) { this.log('phantom success reply repaired (T45):', name, JSON.stringify(String(r.say).slice(0, 60)), '->', g.text); r.say = g.text; } } catch { /* ignore */ } }
         this._say(name, r.say);
         const first = action ? this._fire(name, action) : null;
@@ -1029,10 +1113,16 @@ export class Brain {
                     const vc = validateCraftAction(step.action.params ?? {}, curInv);
                     if (!vc.ok) { progress.push('step ' + (i + 1) + ' skipped: ' + vc.error); failed = true; break; }
                 }
-                const action = normalizeAction(step.action, spec, names, curInv);
+                let action = normalizeAction(step.action, spec, names, curInv);
                 if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
                 // (Phase 4, T45) warn on a step whose action cannot achieve the order (e.g. useOn to mine)
                 try { const mm = checkToolMismatchGuard(String(plan.goal ?? '') + ' ' + String(entry.text ?? ''), action); if (mm.mismatch) this.log('plan step tool/intent mismatch (T45):', name, 'step', i + 1, mm.hint); } catch { /* ignore */ }
+                let stepAction = action;
+                try {
+                    const rr = rerouteMiningAction({ orderText: String(plan.goal ?? '') + ' ' + String(entry.text ?? ''), openMineOrder: b.open_mine?.text ?? null, action, recentPlaced: this.bridge.block_changes?.recent?.(name, Date.now(), 'placed') ?? [] });
+                    if (rr.rerouted) { this.log('plan step mining rerouted (T45):', name, 'step', i + 1, rr.from, '->', rr.action.name, JSON.stringify(rr.action.params)); stepAction = rr.action; }
+                    else if (rr.blocked) { progress.push('step ' + (i + 1) + ' blocked: ' + rr.reason); this.log('plan step mining blocked (T45):', name, rr.reason); failed = true; break; }
+                } catch { /* ignore */ }
                 // (Phase 4, T46) inventory first: skip a collectBlocks step when the bot already carries enough
                 if (action.name === 'collectBlocks') {
                     let sk = null;
@@ -1050,8 +1140,9 @@ export class Brain {
                     continue;
                 }
                 const cap = Math.min(Math.max(Number(step.max_seconds) || 60, 3), 300) * 1000;
-                const res = await this._fire(name, action, cap);
+                const res = await this._fire(name, stepAction, cap);
                 if (b.gen !== gen) return;
+                if (stepAction !== action) action = stepAction;
                 if (action.name === 'givePlayer' && !res.error && !res.timed_out) gave.push({ player: action.params?.player_name, items: { ...(action.params?.items ?? {}) } });
                 if (!res.error && step.say && action?.name !== 'say') {
                     // (Phase 4, T45) a step line must not claim success if the latest recorded outcome failed

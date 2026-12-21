@@ -369,7 +369,7 @@ test('phase4 wiring: brain does not skip collectBlocks when inventory lacks the 
 });
 
 test('phase4 wiring: reflex reply claiming success after a failed action is repaired (T45) and useOn mismatch is logged', async () => {
-    const bridge = fakeBridge({}, (name) => name === 'useOn' ? { result: null, error: 'useOn did not break anything' } : { result: 'ok', error: null });
+    const bridge = fakeBridge({}, (name) => (name === 'useOn' || name === 'collectBlocks' || name === 'placeBlockAt') ? { result: null, error: 'could not break the diamond block' } : { result: 'ok', error: null });
     let turn = 0;
     const fetch = mockFetch((req) => {
         if (req.isPlanner) return { goal: 'x', steps: [], continue: false };
@@ -383,6 +383,9 @@ test('phase4 wiring: reflex reply claiming success after a failed action is repa
     await sleep(80);
     assert.ok(logs.some(l => /tool\/intent mismatch \(T45\)/.test(l)), logs.join('\n'));
     const results = brain._recentResults('Mateo');
+    // (T45 fix) the useOn is rerouted to a digging action instead of being run
+    assert.ok(!bridge.cmds.some(c => c.name === 'useOn'), JSON.stringify(bridge.cmds));
+    assert.ok(bridge.cmds.some(c => c.name === 'collectBlocks' || c.name === 'placeBlockAt'), JSON.stringify(bridge.cmds));
     assert.equal(results.length, 1);
     assert.equal(results[0].ok, false);
     await brain.handle('Mateo', chat('ya lo picaste?'));
