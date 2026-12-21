@@ -17,7 +17,7 @@ import { pathToFileURL } from 'url';
 import { MindServerBridge } from './bridge.js';
 import { brainFromEnv } from './brain.js';
 import { commandsToToolSchemas } from './schema.js';
-import { resolveServerMode, describeServerCapabilities } from './dist/index.js';
+import { resolveServerMode, describeServerCapabilities, IdleReflexLoop, resolveReflexConfig } from './dist/index.js';
 
 const text = (value) => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) });
 const ok = (data) => (data && typeof data === 'object' ? { content: [text(data)], structuredContent: data } : { content: [text(data)] });
@@ -33,15 +33,27 @@ const safe = (fn) => async (args) => {
 const agentParam = z.string().optional()
     .describe('Bot name. Leave out to use the only bot in game.');
 
-export function createServer(bridge, { brain = null } = {}) {
+export function createServer(bridge, { brain = null, reflex = null } = {}) {
     const server = new McpServer({ name: 'mindcraft-mcp', version: '0.1.0' });
     const registered = new Set();
     let dynamic_registered = false;
 
+    // (zero-LLM idle reflexes) every tool call tells the reflex loop the agent is driving the bot, so a
+    // running idle wander yields and the idle clock restarts. Read-only/listening tools are ignored by the loop.
+    const track = (name, handler) => async (args) => {
+        if (!reflex) return handler(args);
+        try { reflex.onToolStart(name, args ?? {}); } catch { /* reflexes never break a tool */ }
+        try {
+            return await handler(args);
+        } finally {
+            try { reflex.onToolEnd(name, args ?? {}); } catch { /* ignore */ }
+        }
+    };
+
     const register = (name, config, handler) => {
         if (registered.has(name)) return false;
         registered.add(name);
-        server.registerTool(name, config, safe(handler));
+        server.registerTool(name, config, safe(track(name, handler)));
         return true;
     };
 
@@ -510,7 +522,12 @@ async function main() {
     attach();
     setInterval(attach, 5000).unref?.();
     if (brain?.enabled) brain.holdsLease(); // first instance up takes the brain lease; later ones only observe
-    const { server } = createServer(bridge, { brain });
+    // Zero-LLM idle wander + anti-drowning for agent-agnostic mode (MINDCRAFT_BRAIN=0). MCP_IDLE_WANDER=0 opts out
+    // of the wander; MCP_ANTI_DROWN=0 opts out of the drowning rescue; MCP_IDLE_REFLEX=1 forces it on with the brain.
+    const reflexCfg = resolveReflexConfig(process.env, mode.brainEnabled);
+    const reflex = reflexCfg.enabled ? new IdleReflexLoop(bridge, reflexCfg) : null;
+    if (reflex?.start()) console.error('mindcraft-mcp reflexes: on (zero LLM) - idle wander ' + (reflexCfg.wanderEnabled ? 'on' : 'off') + ', anti-drowning ' + (reflexCfg.drownEnabled ? 'on' : 'off'));
+    const { server } = createServer(bridge, { brain, reflex });
     const transport = new StdioServerTransport();
     await server.connect(transport);
     console.error('mindcraft-mcp running on stdio (no API keys needed)');
@@ -519,6 +536,7 @@ async function main() {
     const shutdown = async () => {
         if (closing) return;
         closing = true;
+        try { reflex?.stop(); } catch { /* already stopped */ }
         try { await bridge.close(); } catch { /* already gone */ }
         process.exit(0);
     };
