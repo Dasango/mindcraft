@@ -331,33 +331,17 @@ test('T42+: kill + dirt thrown 26s after "tramee una tierra" already delivered -
     assert.ok(b.history.some(h => /picked up: 1 dirt/.test(h)), 'pickup still remembered');
 });
 
-test('T42+: dirt thrown shortly after unrelated chat ("que dijiste?") -> silent', async () => {
-    const bridge = fakeBridge();
-    const fetch = mockFetch((req) => /picked up/.test(req.user) ? { say: '¡Aquí tienes tu tierra, amigo!', action: null, plan: false } : { say: 'Auch!', action: null, plan: false });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, log: () => {} });
-    await brain.handle('Mateo', chat('que dijiste?'));
-    brain.onGameEvent(diedEv());
-    await sleep(60);
-    const before = fetch.seen.length;
-    brain.onGameEvent(pickup({ dirt: 1 }));
-    await sleep(120);
-    assert.equal(fetch.seen.length, before, 'unrelated recent chat does not make a pickup matter');
-    assert.ok(!saidMsgs(bridge).some(m => HANDOVER.test(m)));
-});
-
-test('T42+: pickup that does wake the brain never says a handover line without giving', async () => {
+test('T42+: pickup without an active plan drops givePlayer regardless of chat language', async () => {
     const bridge = fakeBridge({ dirt: 1 });
     const fetch = mockFetch((req) => {
-        if (/pretended to hand the item over/.test(req.user)) return { say: 'Uy, una tierra.', action: null, plan: false };
-        if (/picked up/.test(req.user)) return { say: '¡Aquí tienes tu tierra, amigo!', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { dirt: 1 } } }, plan: false };
+        if (/picked up/.test(req.user)) return { say: 'picked up dirt', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { dirt: 1 } } }, plan: true };
         return { say: 'ok', action: null, plan: false };
     });
     const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, log: () => {} });
     const b = brain._bot('Mateo');
-    await brain.handle('Mateo', chat('hola mateo'));
-    b.action = { name: 'look', done: false };   // busy -> pickup matters
+    await brain.handle('Mateo', chat('hello'));
+    b.action = { name: 'look', done: false };
     brain.onGameEvent(pickup({ dirt: 1 }));
     await sleep(150);
-    assert.equal(count(bridge, 'givePlayer'), 0, 'no givePlayer without a delivery goal');
-    assert.ok(!saidMsgs(bridge).some(m => HANDOVER.test(m)), 'phantom handover replaced: ' + JSON.stringify(saidMsgs(bridge)));
+    assert.equal(count(bridge, 'givePlayer'), 0);
 });

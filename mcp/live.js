@@ -42,19 +42,23 @@ export function parseGameEventLine(line) {
     return null;
 }
 
-// (T48) Death messages of OTHER players, printed by the agent as
-//   "<bot> game-event player-died - : <death message>"   (e.g. "Alejo28mil was slain by Mateo").
-// Mindcraft only logged the bot's OWN death ("Agent died: ..."), so a bot never learned it killed someone.
-const KILLED_BY_EN = /\b(?:was slain by|was killed by|was shot by|was blown up by|was fireballed by|was pummeled by|was impaled by|was stung by|was doomed to fall by|was skewered by|was struck down by|was squashed by|was poked to death by|was smashed by|was frozen to death by|died because of|was killed trying to hurt|was killed while trying to hurt)\s+(.+?)(?:\s+(?:using|with|whilst|while)\b.*)?$/i;
-const KILLED_BY_ES = /\b(?:fue asesinado por|fue asesinada por|fue asesinado a manos de|murió a manos de|murio a manos de|fue eliminado por)\s+(.+?)(?:\s+(?:usando|con|mientras)\b.*)?$/i;
 export function parseDeathMessage(message) {
-    const msg = String(message ?? '').replace(/§./g, '').trim();
+    const raw = String(message ?? '').trim();
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+        try {
+            const o = JSON.parse(raw);
+            const victim = typeof o.victim === 'string' && o.victim.trim() ? o.victim.trim() : null;
+            const killer = typeof o.killer === 'string' && o.killer.trim() ? o.killer.trim() : null;
+            const text = String(o.message ?? '').replace(/§./g, '').trim().slice(0, 200);
+            if (!victim && !text) return null;
+            return { player: victim, killer, translate: o.translate ?? null, message: text };
+        } catch {}
+    }
+    const msg = raw.replace(/§./g, '').trim();
     const victim = /^(\S+)/.exec(msg)?.[1] ?? null;
     if (!victim) return null;
-    const k = KILLED_BY_EN.exec(msg) ?? KILLED_BY_ES.exec(msg);
-    let killer = k ? k[1].replace(/[.,!]+$/, '').trim() : null;
-    if (killer && /^(a|an|the)\s/i.test(killer)) killer = killer.replace(/^(a|an|the)\s+/i, '');
-    return { player: victim, killer: killer || null, message: msg.slice(0, 200) };
+    return { player: victim, killer: null, translate: null, message: msg.slice(0, 200) };
 }
 export function parsePlayerDeathLine(line) {
     const m = /^(\S+) game-event player-died (\S+) : (.*)$/.exec(String(line ?? '').replace(/\r$/, ''));

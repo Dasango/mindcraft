@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     buildReflexPrompt, buildPlannerPrompt, T45_HONEST_RULE,
-    checkIdlePickupGuard, checkToolMismatchGuard, guardReplyAgainstFailures, checkDuplicateTerminalAction,
+    checkIdlePickupGuard, guardLatestFailure, checkDuplicateTerminalAction,
     ReflexEngine, PlannerEngine, inventoryFirstSkip,
     StepRunner, createMineflayerWorldProbe, rankBotSurfaceBlocks,
     MemoryManager, TaskStateMachine,
@@ -41,42 +41,26 @@ test('phase4 prompts: reflex and planner prompts are compact and carry memory, t
 
 /* ---------- guardrails ---------- */
 
-test('phase4 guardrails: T42 idle pickup guard blocks stray givePlayer / plan / handover line', () => {
-    let g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: false, hasRecentItemChat: false, action: { name: 'givePlayer', params: {} }, plan: false });
+test('phase4 guardrails: T42 idle pickup guard blocks stray givePlayer / plan structurally', () => {
+    let g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: false, hasActiveDelivery: false, action: { name: 'givePlayer', params: {} }, plan: false });
     assert.equal(g.block, true);
     assert.equal(g.dropAction, true);
-    g = checkIdlePickupGuard({ event: { type: 'bot_pickup' }, hasActivePlan: false, hasRecentItemChat: false, action: null, plan: true });
+    g = checkIdlePickupGuard({ event: { type: 'bot_pickup' }, hasActivePlan: false, hasActiveDelivery: false, action: null, plan: true });
     assert.equal(g.dropPlan, true);
-    g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: false, hasRecentItemChat: false, action: null, plan: false, say: 'Aqui tienes!' });
-    assert.equal(g.dropSay, true);
-    g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: true, hasRecentItemChat: false, action: { name: 'givePlayer', params: {} } });
-    assert.equal(g.block, false, 'active plan makes the pickup relevant');
-    g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: false, hasRecentItemChat: true, action: { name: 'givePlayer', params: {} } });
-    assert.equal(g.block, false, 'recent item chat makes the pickup relevant');
-    g = checkIdlePickupGuard({ event: 'game_hurt', hasActivePlan: false, hasRecentItemChat: false, action: { name: 'givePlayer', params: {} } });
+    g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: true, hasActiveDelivery: false, action: { name: 'givePlayer', params: {} } });
+    assert.equal(g.block, false);
+    g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: false, hasActiveDelivery: true, action: { name: 'givePlayer', params: {} } });
+    assert.equal(g.block, false);
+    g = checkIdlePickupGuard({ event: 'game_hurt', hasActivePlan: false, hasActiveDelivery: false, action: { name: 'givePlayer', params: {} } });
     assert.equal(g.idle, false);
 });
 
-test('phase4 guardrails: T45 useOn mismatch when mining diamond_block', () => {
-    const r = checkToolMismatchGuard('pica el bloque de diamante', { name: 'useOn', params: { target: 'diamond_block' } });
-    assert.equal(r.mismatch, true);
-    assert.match(r.hint, /collectBlocks|breakBlockAt/);
-    assert.equal(checkToolMismatchGuard('mina el bloque de diamante', { name: 'collectBlocks', params: { type: 'diamond_block' } }).mismatch, false);
-});
-
-test('phase4 guardrails: T45 guardReplyAgainstFailures repairs a phantom success after a failed action', () => {
-    const g = guardReplyAgainstFailures('¡Listo, bloque picado!', [fail('useOn did not break anything')], 'useOn');
-    assert.equal(g.repaired, true);
-    assert.match(g.text, /^No pude hacerlo/);
-    assert.match(g.text, /useOn did not break anything/);
-    assert.ok(g.reason);
-    const keep = guardReplyAgainstFailures('¡Listo, bloque picado!', [ok()]);
-    assert.equal(keep.repaired, false);
-    assert.equal(keep.text, '¡Listo, bloque picado!');
-    const honest = guardReplyAgainstFailures('No pude picarlo', [fail('x')]);
-    assert.equal(honest.repaired, false);
-    const none = guardReplyAgainstFailures('Listo', []);
-    assert.equal(none.repaired, false);
+test('phase4 guardrails: guardLatestFailure reports structured failure state', () => {
+    const g = guardLatestFailure([ok(), fail('missing pickaxe', 'missing_tool')]);
+    assert.equal(g.failed, true);
+    assert.equal(g.error, 'missing pickaxe');
+    assert.equal(guardLatestFailure([fail('x'), ok()]).failed, false);
+    assert.equal(guardLatestFailure([]).failed, false);
 });
 
 test('phase4 guardrails: T44 duplicate givePlayer blocked by the task machine', () => {
@@ -109,17 +93,10 @@ test('phase4 ReflexEngine: parses fenced/chatty JSON and applies guardrails', ()
     assert.equal(r.ok, false);
     assert.equal(r.action, null);
 
-    r = eng.decide('{"say":"Toma","action":{"name":"givePlayer","params":{}},"plan":true}', { isPickup: true, hasActivePlan: false, hasRecentItemChat: false });
+    r = eng.decide('{"say":"ok","action":{"name":"givePlayer","params":{}},"plan":true}', { isPickup: true, hasActivePlan: false, hasActiveDelivery: false });
     assert.equal(r.action, null);
     assert.equal(r.plan, false);
     assert.ok(r.notes.some(n => /T42/.test(n)));
-
-    r = eng.decide('{"say":"Voy","action":{"name":"useOn","params":{"target":"diamond_block"}},"plan":false}', { goal: 'rompe el bloque de diamante' });
-    assert.ok(r.notes.some(n => /T45 tool mismatch/.test(n)));
-    assert.equal(r.action.name, 'useOn', 'mismatch is warned, not silently rewritten');
-
-    r = eng.decide('{"say":"Listo, ya lo tengo","action":null,"plan":false}', { recentResults: [fail('collectBlocks: no sand found', 'not_found')] });
-    assert.match(r.say, /^No pude hacerlo/);
 
     const m = new TaskStateMachine({ bot: 'Mateo' });
     m.startPlanning('dame');
@@ -150,8 +127,7 @@ test('phase4 PlannerEngine: parses chatty JSON, prunes redundant collectBlocks (
     assert.equal(r.plan.steps.length, 3, 'not enough dirt: keep gathering');
     assert.equal(r.skipped.length, 0);
 
-    r = eng.plan(JSON.stringify({ goal: 'pica el bloque de diamante', steps: [{ action: { name: 'useOn', params: {} } }], continue: false }));
-    assert.ok(r.warnings.some(w => /T45/.test(w)));
+
 
     const m = new TaskStateMachine({ bot: 'Mateo' });
     m.startPlanning('traer tierra');
@@ -354,7 +330,7 @@ test('phase4 wiring: brain skips a planned collectBlocks when the inventory alre
     await sleep(1800);
     assert.equal(bridge.cmds.filter(c => c.name === 'collectBlocks').length, 0, JSON.stringify(bridge.cmds));
     assert.ok(bridge.cmds.some(c => c.name === 'goTo'), 'later steps still run');
-    assert.ok(logs.some(l => /inventory first \(T46\)/.test(l)), logs.join('\n'));
+    assert.ok(logs.some(l => /inventory first/.test(l)), logs.join('\n'));
 });
 
 test('phase4 wiring: brain does not skip collectBlocks when inventory lacks the items', async () => {
@@ -368,29 +344,14 @@ test('phase4 wiring: brain does not skip collectBlocks when inventory lacks the 
     assert.ok(bridge.cmds.filter(c => c.name === 'collectBlocks').length >= 1);
 });
 
-test('phase4 wiring: reflex reply claiming success after a failed action is repaired (T45) and useOn mismatch is logged', async () => {
-    const bridge = fakeBridge({}, (name) => (name === 'useOn' || name === 'collectBlocks' || name === 'placeBlockAt') ? { result: null, error: 'could not break the diamond block' } : { result: 'ok', error: null });
-    let turn = 0;
-    const fetch = mockFetch((req) => {
-        if (req.isPlanner) return { goal: 'x', steps: [], continue: false };
-        turn++;
-        if (turn === 1) return { say: 'Voy', action: { name: 'useOn', params: { target: 'diamond_block' } }, plan: false };
-        return { say: 'Listo, bloque picado!', action: null, plan: false };
-    });
-    const logs = [];
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, arrivalNotice: false, log: (...a) => logs.push(a.join(' ')) });
-    await brain.handle('Mateo', chat('pica el bloque de diamante'));
+test('phase4 wiring: failed mining action is recorded as ok=false in recentResults', async () => {
+    const bridge = fakeBridge({}, (name) => name === 'collectBlocks' ? { result: 'Don\'t have right tools to break obsidian.', error: null } : { result: 'ok', error: null });
+    const fetch = mockFetch(() => ({ say: 'trying', action: { name: 'collectBlocks', params: { type: 'obsidian', num: 1 } }, plan: false }));
+    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, arrivalNotice: false, log: () => {} });
+    await brain.handle('Mateo', chat('mine obsidian'));
     await sleep(80);
-    assert.ok(logs.some(l => /tool\/intent mismatch \(T45\)/.test(l)), logs.join('\n'));
     const results = brain._recentResults('Mateo');
-    // (T45 fix) the useOn is rerouted to a digging action instead of being run
-    assert.ok(!bridge.cmds.some(c => c.name === 'useOn'), JSON.stringify(bridge.cmds));
-    assert.ok(bridge.cmds.some(c => c.name === 'collectBlocks' || c.name === 'placeBlockAt'), JSON.stringify(bridge.cmds));
     assert.equal(results.length, 1);
     assert.equal(results[0].ok, false);
-    await brain.handle('Mateo', chat('ya lo picaste?'));
-    await sleep(50);
-    const lines = said(bridge);
-    assert.ok(!lines.includes('Listo, bloque picado!'), JSON.stringify(lines));
-    assert.ok(lines.some(l => /^No pude hacerlo/.test(l)), JSON.stringify(lines));
+    assert.equal(results[0].reason, 'missing_tool');
 });

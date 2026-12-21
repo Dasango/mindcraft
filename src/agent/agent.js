@@ -516,8 +516,6 @@ export class Agent {
             setTimeout(() => console.log(this.name, 'game-event hurt', who, ':', 'health ' + Math.round(this.bot.health ?? 0) + ' at ' + at + ' from ' + from + creative), 60);
         });
         this.bot.on('respawn', () => console.log(this.name, 'game-event respawn - : respawned'));
-        // (mcp, T48) lightweight nearby block-change log (no model, no tokens): only placed/broken blocks within 8 blocks,
-        // skipping liquids/plants/fire noise, at most 5 lines per second, so "pica este bloque" can name what was just put down.
         { let win = 0, sent = 0; const noise = /^(air|cave_air|void_air|water|lava|bubble_column|fire|soul_fire|short_grass|tall_grass|grass|fern|large_fern|snow|kelp.*|seagrass|tall_seagrass|.*_leaves)$/;
           this.bot.on('blockUpdate', (oldB, newB) => { try {
             if (!oldB?.name || !newB?.name || oldB.name === newB.name || !this.bot.entity) return;
@@ -528,7 +526,7 @@ export class Agent {
             const name = placed ? newB.name : oldB.name; if (noise.test(name) || name === 'water' || name === 'lava') return;
             const now = Date.now(); if (now - win >= 1000) { win = now; sent = 0; } if (++sent > 5) return;
             console.log(this.name, 'world-event', placed ? 'block_placed' : 'block_broken', name, pos.x + ',' + pos.y + ',' + pos.z);
-          } catch { /* never disturb the bot */ } }); }
+          } catch {} }); }
         this.bot.on('kicked', (reason) => {
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);
@@ -546,8 +544,10 @@ export class Agent {
                 let dimention = this.bot.game.dimension;
                 this.handleMessage('system', `You died at position ${death_pos_text || "unknown"} in the ${dimention} dimension with the final message: '${message}'. Previous actions were stopped and you have respawned.`);
             } else if (jsonMsg.translate && jsonMsg.translate.startsWith('death.') && !message.startsWith(this.name + ' ')) {
-                // (mcp, T48) another player's death message, so an external brain learns e.g. that it killed someone
-                console.log(this.name, 'game-event player-died - :', message);
+                const textOf = (c) => typeof c === 'string' ? c : (c && typeof c.toString === 'function' && c.toString() !== '[object Object]' ? c.toString() : (c?.text ?? (Array.isArray(c?.extra) ? c.extra.map(textOf).join('') : '')));
+                const args = Array.isArray(jsonMsg.with) ? jsonMsg.with.map(textOf).map(s => String(s ?? '').trim()).filter(Boolean) : [];
+                const payload = { translate: jsonMsg.translate, victim: args[0] ?? null, killer: args[1] ?? null, message };
+                console.log(this.name, 'game-event player-died - :', JSON.stringify(payload));
             }
         });
         this.bot.on('idle', () => {

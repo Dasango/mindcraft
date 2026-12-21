@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     TaskStateMachine, VALID_TRANSITIONS, isValidTransition,
-    classifyActionFailure, detectToolIntentMismatch, verifyClaimAgainstResults, claimsSuccess,
+    classifyActionFailure, latestActionFailed, verifyBlockBroken, verifyInventoryGain,
     checkInventoryFirst, shouldSkipGathering, normalizeItemName,
     selectVisibleSurfaceBlocks, countExposedAirFaces, isUnderwaterBlock, isBuriedBlock,
 } from '../../dist/index.js';
@@ -209,37 +209,14 @@ test('phase3 t45: classifyActionFailure across categories', () => {
     assert.equal(classifyActionFailure('x', failRes('diamond not in the inventory', 'missing_item')).retryable, false);
 });
 
-test('phase3 t45: detectToolIntentMismatch catches useOn for mining diamond_block', () => {
-    let r = detectToolIntentMismatch('pica el bloque de diamante', { name: 'useOn', params: { target: 'diamond_block' } });
-    assert.equal(r.mismatch, true);
-    assert.equal(r.intent, 'mine');
-    assert.match(r.hint, /breakBlockAt|collectBlocks/);
-    r = detectToolIntentMismatch('break the diamond block', 'activateBlock');
-    assert.equal(r.mismatch, true);
-    assert.equal(detectToolIntentMismatch('mine diamond_block', 'collectBlocks').mismatch, false);
-    r = detectToolIntentMismatch('coloca el bloque de diamante', 'collectBlocks');
-    assert.equal(r.mismatch, true);
-    assert.equal(r.intent, 'place');
-    assert.equal(detectToolIntentMismatch('craftea una mesa', 'collectBlocks').mismatch, true);
-    assert.equal(detectToolIntentMismatch('dame un diamante', 'givePlayer').mismatch, false);
-    // classification includes the mismatch hint when the goal is given
-    const rep = classifyActionFailure('useOn', failRes('nothing happened', 'no_effect'), { goal: 'rompe el bloque de diamante' });
-    assert.match(rep.suggestedFix, /never breaks blocks/);
-});
-
-test('phase3 t45: verifyClaimAgainstResults catches phantom success after a failed action', () => {
-    let c = verifyClaimAgainstResults('¡Bloque picado, Alejo!', [failRes('useOn did not break anything', 'no_effect')]);
-    assert.equal(c.phantomSuccess, true);
-    assert.equal(c.claimsSuccess, true);
-    assert.match(c.reason, /latest action failed/);
-    c = verifyClaimAgainstResults('Done! Here you go.', [OK, failRes('timed out', 'timeout')]);
-    assert.equal(c.phantomSuccess, true);
-    // success after success is fine
-    assert.equal(verifyClaimAgainstResults('¡Listo!', [OK]).phantomSuccess, false);
-    // honest failure reply is fine
-    assert.equal(verifyClaimAgainstResults('No pude picarlo: no tengo pico.', [failRes('x')]).phantomSuccess, false);
-    assert.equal(claimsSuccess('todavía no está listo, no lo he terminado'), false);
-    assert.equal(claimsSuccess('Voy hacia el bloque'), false);
+test('phase3 t45: structured verification checks block break, inventory gain, and latest failure', () => {
+    assert.equal(verifyBlockBroken('obsidian', 'air').ok, true);
+    assert.equal(verifyBlockBroken('obsidian', 'obsidian').ok, false);
+    assert.equal(verifyBlockBroken('air', 'air').ok, false);
+    assert.equal(verifyInventoryGain({ dirt: 1 }, { dirt: 3 }, 'dirt', 2).ok, true);
+    assert.equal(verifyInventoryGain({ dirt: 1 }, { dirt: 1 }, 'dirt', 1).ok, false);
+    assert.equal(latestActionFailed([OK, failRes('timed out', 'timeout')]).failed, true);
+    assert.equal(latestActionFailed([failRes('x'), OK]).failed, false);
 });
 
 /* ---------------- Inventory first ---------------- */

@@ -84,7 +84,7 @@ Also: `package.json` (scripts/dependencies), `README.md` (setup and host config)
 - **Step 8 (T18)** — `src/agent/commands/actions.js`: `!placeBlockAt(type,x,y,z)` places one block at exact coordinates from inventory (dontCheat); `"air"` breaks it.
 - **Step 9 (T10)** — `src/agent/agent.js`: `cleanKill` prints "Exiting."/"Restarting." only when `narrate_behavior` is on (MCP bots run with it off).
 - **T41** — `src/agent/library/full_state.js`: fast palette-based nearby notable-blocks scan with short cache (replaces costly per-tick block scan). `src/utils/mcdata.js`: position-packet throttle keeps the newest position/look instead of dropping packets.
-- **T48** — `src/agent/agent.js`: prints `<bot> game-event player-died - : <message>` for other players' death messages (Mindcraft only logged the bot's own death), and a throttled `<bot> world-event block_placed|block_broken <name> <x>,<y>,<z>` line for placed/broken blocks within 8 blocks (max 5 lines/s, liquids/plants/leaves ignored), so `mcp/` can know who the bot killed and which block a player just put down, with no model calls.
+- **T48** — `src/agent/agent.js`: prints `<bot> game-event player-died - : <json>` (structured `{ translate, victim, killer, message }` from Minecraft's `jsonMsg.with` so death attribution is 100% language-agnostic), and a throttled `<bot> world-event block_placed|block_broken <name> <x>,<y>,<z>` line for placed/broken blocks within 8 blocks (max 5 lines/s, liquids/plants/leaves ignored).
 - **T46** — new `src/agent/library/surface_filter.js` (pure surface / underwater / line-of-sight filter) and `src/agent/library/skills.js`: `collectBlock` skips buried and underwater candidates and prefers visible ones when gathering surface materials (dirt, sand, gravel...), and logs "No visible surface <block> nearby." instead of digging down to buried blocks. Ores, logs and stone keep the old search.
 - **T46 (shoreline fix)** — `src/agent/library/surface_filter.js`: surface candidates are also rejected when water/lava/waterlogged touches any of their 6 orthogonal neighbours (shoreline/riverbank/riverbed), or when a horizontal neighbour is open with water above it (the bot would stand in water beside it); candidates deeper than the ground the bot stands on (`y < floor(bot.y) - 1`) are dropped when ground-level candidates exist, so it does not dig under itself. `skills.js` unchanged.
 
@@ -103,6 +103,8 @@ From the Working Rules and David's rules in `mcp/TODOS.md`:
 9. **One step at a time, clean commits on `develop`**, no `git push` without David, do not start the next step before the current one is solid.
 10. **Verify step by step in game with David** (the old final 15-minute evaluation was removed on 2026-12-16).
 11. **Honesty over polish.** Never claim progress or hide failures; write down what does not work.
+12. **Zero comments in code.** Never write `//`, `/* */`, or JSDoc comments in any new or edited code file.
+13. **100% language-agnostic code.** Never parse human chat or decide bot behavior with natural-language keyword regexes (Spanish, English, or any other language). Rely strictly on structured Minecraft/Mineflayer events, coordinates, inventory/world state, and typed MCP tool schemas/results.
 
 ## Completed and in-progress milestones (T01–T44)
 

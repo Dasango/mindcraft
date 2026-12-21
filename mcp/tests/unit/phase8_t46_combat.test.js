@@ -3,9 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterSurfaceBlocks, isBuried, isUnderwater, noVisibleSurfaceMessage, usesSurfaceFilter } from '../../../src/agent/library/surface_filter.js';
 import { bestWeaponInInventory, combatPrep, droppedGearLine, shouldKeepFighting } from '../../combat_helpers.js';
-import { inventoryFirstApplies } from '../../dist/brain/thinking.js';
 import { inventoryFirstSkip } from '../../dist/index.js';
-import { miningFailureReason } from '../../world_events.js';
+import { miningFailureCode } from '../../world_events.js';
 import { Brain } from '../../brain.js';
 
 // fake world: map "x,y,z" -> block name (default stone = solid)
@@ -62,47 +61,18 @@ test('T46: line of sight is preferred in ranking', () => {
 
 test('T46: honest message when nothing is exposed; filter only applies to surface materials', () => {
     assert.equal(noVisibleSurfaceMessage('sand'), 'No visible surface sand nearby.');
-    assert.match(miningFailureReason('collectBlocks', 'No visible surface sand nearby.'), /no veo ningún bloque de sand/);
+    assert.equal(miningFailureCode('collectBlocks', 'No visible surface sand nearby.').code, 'not_found');
     assert.equal(usesSurfaceFilter('dirt', ['dirt', 'grass_block']), true);
     assert.equal(usesSurfaceFilter('sand', ['sand']), true);
     assert.equal(usesSurfaceFilter('diamond', ['diamond', 'diamond_ore']), false);
     assert.equal(usesSurfaceFilter('oak_log', ['oak_log']), false);
 });
 
-test('T46 smart inventory-first: pointing at a block never skips; bring orders still skip when inventory suffices', () => {
-    const collect = { name: 'collectBlocks', params: { type: 'obsidian', num: 1 } };
-    assert.equal(inventoryFirstSkip(collect, { obsidian: 3 }).skip, true);
-    assert.equal(inventoryFirstApplies('pica este bloque de obsidiana').applies, false);
-    assert.equal(inventoryFirstApplies('oye pica ese bloque').applies, false);
-    assert.equal(inventoryFirstApplies('pica el bloque que puse').applies, false);
-    assert.equal(inventoryFirstApplies('tráeme 3 de tierra').applies, true);
-    const dirt = { name: 'collectBlocks', params: { type: 'dirt', num: 3 } };
-    assert.equal(inventoryFirstSkip(dirt, { dirt: 5 }).skip, true);
-});
-
-test('T46 smart inventory-first in the live brain: "pica este bloque de obsidiana" still collects, "tráeme 3 de tierra" skips', async () => {
-    const SPEC = [
-        { name: 'collectBlocks', params: [{ name: 'type', type: 'BlockName' }, { name: 'num', type: 'int' }] },
-        { name: 'say', params: [{ name: 'message', type: 'string' }] },
-        { name: 'stop', params: [] },
-    ];
-    async function run(order, inv, type, num) {
-        const cmds = [];
-        const bridge = { agents: [{ name: 'Mateo', in_game: true }], chat_listeners: [], event_listeners: [],
-            states: { Mateo: { gameplay: { position: { x: 0, y: 64, z: 0 }, health: 20 }, inventory: { counts: inv }, nearby: { humanPlayers: ['David'], droppedItems: [], notableBlocks: [] } } },
-            async getCommands() { return SPEC; }, async runCommand(a, name, params) { cmds.push(name); return { result: 'collected', error: null }; }, async setMode() {} };
-        const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: async (_u, init) => {
-            const body = JSON.parse(init.body);
-            const planner = /You plan multi-step/.test(body.messages[0].content);
-            const r = planner ? { goal: order, continue: false, steps: [{ action: { name: 'collectBlocks', params: { type, num } } }] } : { say: 'voy', action: null, plan: true };
-            return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(r) } }], usage: {} }) };
-        } });
-        await brain.handle('Mateo', { kind: 'player_chat', from: 'David', text: order, channel: 'public', routed_to: ['Mateo'] });
-        await new Promise(r => setTimeout(r, 300));
-        return cmds;
-    }
-    assert.ok((await run('pica este bloque de obsidiana', { obsidian: 3, netherite_pickaxe: 1 }, 'obsidian', 1)).includes('collectBlocks'));
-    assert.ok(!(await run('tráeme 3 de tierra', { dirt: 5 }, 'dirt', 3)).includes('collectBlocks'));
+test('T46 inventory-first: applies only to collectBlocks, never to placeBlockAt or breakBlockAt', () => {
+    assert.equal(inventoryFirstSkip({ name: 'collectBlocks', params: { type: 'dirt', num: 3 } }, { dirt: 5 }).skip, true);
+    assert.equal(inventoryFirstSkip({ name: 'collectBlocks', params: { type: 'dirt', num: 3 } }, { dirt: 1 }).skip, false);
+    assert.equal(inventoryFirstSkip({ name: 'placeBlockAt', params: { type: 'air', x: 1, y: 64, z: 1 } }, { obsidian: 3 }).skip, false);
+    assert.equal(inventoryFirstSkip({ name: 'breakBlockAt', params: { x: 1, y: 64, z: 1 } }, { obsidian: 3 }).skip, false);
 });
 
 test('T07a: best weapon tier selection (netherite > diamond > iron > stone > wooden, sword > axe)', () => {

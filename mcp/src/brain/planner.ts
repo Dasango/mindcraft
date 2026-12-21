@@ -1,19 +1,14 @@
-/**
- * Phase 4A — PlannerEngine: parse planner replies, prune redundant gathering (T46),
- * flag tool/intent mismatches (T45) and optionally load the plan into the task machine.
- */
 import type { ActionResult, BotAction, Plan, PlanStep } from '../types/index.js';
 import type { TaskStateMachine } from '../state/task_machine.js';
 import { parsePlannerReply } from '../schemas/brain.js';
 import { shouldSkipGathering } from '../perception/inventory_first.js';
 import type { InventoryInput } from '../perception/inventory_first.js';
-import { checkDuplicateTerminalAction, checkToolMismatchGuard } from './guardrails.js';
+import { checkDuplicateTerminalAction } from './guardrails.js';
 
 export interface PlannerContext {
     goal?: string;
     inventory?: InventoryInput;
     machine?: TaskStateMachine | null;
-    /** Load the pruned plan into the machine (setPlan). Default true when a machine is given. */
     loadIntoMachine?: boolean;
 }
 
@@ -35,7 +30,6 @@ export interface PlannerResult {
 
 const GATHER_ACTIONS = new Set(['collectblocks', 'collectblock']);
 
-/** Target block/item and count of a collectBlocks action, or null. */
 export function gatheringTarget(action: BotAction | null | undefined): { type: string; num: number } | null {
     if (!action || !GATHER_ACTIONS.has(String(action.name ?? '').toLowerCase())) return null;
     const p = action.params ?? {};
@@ -45,10 +39,6 @@ export function gatheringTarget(action: BotAction | null | undefined): { type: s
     return { type: raw, num: Number.isFinite(n) && n > 0 ? Math.round(n) : 1 };
 }
 
-/**
- * T46 inventory-first: should this collectBlocks action be skipped because the inventory
- * already holds enough of the target?
- */
 export function inventoryFirstSkip(action: BotAction | null | undefined, inventory: InventoryInput): { skip: boolean; reason: string } {
     const t = gatheringTarget(action);
     if (!t) return { skip: false, reason: 'not a gathering action' };
@@ -64,7 +54,6 @@ export class PlannerEngine {
         const parsed = parsePlannerReply(raw);
         if (!parsed.ok) return { ok: false, parseError: parsed.error, plan: null, skipped: [], warnings: [], loaded: false, loadError: null };
         const src = parsed.data;
-        const goal = c.goal ?? src.goal ?? '';
         const skipped: SkippedStep[] = [];
         const warnings: string[] = [];
         const steps: PlanStep[] = [];
@@ -74,8 +63,6 @@ export class PlannerEngine {
                 const s = inventoryFirstSkip(action, c.inventory);
                 if (s.skip) { skipped.push({ index, action, reason: s.reason }); return; }
             }
-            const mm = checkToolMismatchGuard(goal, action);
-            if (mm.mismatch) warnings.push('step ' + (index + 1) + ' T45 tool mismatch: ' + (mm.hint ?? action.name));
             if (c.machine) {
                 const dup = checkDuplicateTerminalAction(c.machine, action);
                 if (!dup.allowed) { skipped.push({ index, action, reason: 'T44 duplicate: ' + (dup.reason ?? 'already done') }); return; }

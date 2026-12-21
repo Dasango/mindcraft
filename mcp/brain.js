@@ -15,15 +15,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import { fleeTarget } from './live.js';
 import { buildHouse as buildHouseByHand, summarize as summarizeBuild } from './builder.js';
-// (Phase 4) typed guardrails compiled from mcp/src (npm run build / npm test build mcp/dist first).
-import { guardReplyAgainstFailures, checkToolMismatchGuard, inventoryFirstSkip } from './dist/index.js';
-import { detectGoalIntent } from './dist/state/honest_errors.js';
-// (T34, T25/T24) 3-layer memory + reactive thinking helpers compiled from mcp/src.
-import { MemoryManager } from './dist/index.js';
-import { normalizeMemoryOps, legacyFactsToOps, deedKey, compactMemoryLines, normalizePlanIntent, noticedValuables, mentionsPlace, inventoryFirstApplies } from './dist/brain/thinking.js';
+import { inventoryFirstSkip, MemoryManager } from './dist/index.js';
+import { normalizeMemoryOps, legacyFactsToOps, deedKey, compactMemoryLines, normalizePlanIntent, noticedValuables } from './dist/brain/thinking.js';
 import { existsSync } from 'fs';
-// (T45/T48) mining honesty + recent block-change / player-death awareness
-import { rerouteMiningAction, miningFailureReason, miningSucceeded, isExcuseReply, honestMiningLine, miningTargetType } from './world_events.js';
+import { miningFailureCode, miningSucceeded } from './world_events.js';
 import { parseDeathMessage } from './live.js';
 // (T07a/T14/T07c) combat helpers: best weapon, nearby dropped gear, fight courage
 import { bestWeaponInInventory, combatPrep, droppedGearLine, shouldKeepFighting, CRITICAL_HEALTH } from './combat_helpers.js';
@@ -232,9 +227,7 @@ const PLANNER_RULES = [
     'Commands:',
 ].join('\n');
 
-// (T42 follow-up) player chat about items, and lines that claim a handover
-const ITEM_TALK_RE = /\b(tra[ei]\w*|trame\w*|dame|damelo|dale|dar|doy|darte|entreg\w*|toma|tomalo|recog\w*|guard\w*|pasa\w*|pasame|give|giving|gave|bring|hand|take|drop|pick\w*|fetch|gift|regalo|item|items|bloque|bloques|block|blocks)\b/i;
-const HANDOVER_SAY_RE = /(aqu[ií]\s+(tienes|tiene|esta|está|lo tienes|la tienes)|\btoma\b|\btome\b|\bten\b|here you go|here'?s (your|the|a|some)|here is (your|the)|te (lo|la|los|las) (doy|paso|entrego)|para ti)/i;
+
 // (T44) tiered short-term memory: ages
 export const MEMORY_TTL = {
     chat_ms: 4 * 60 * 1000,       // player/bot chat lines stay in the active context 4 min
@@ -725,12 +718,7 @@ export class Brain {
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
                 if (!idle_wander) this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
                 if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() };
-                // (T34) reached a named place (home/base/casa...) the player talked about: remember its coordinates
-                if (action.name === 'goTo' && !idle_wander && !reflex_dodge && !r?.error && !timed_out && mentionsPlace(b.last_text ?? '')) {
-                    const pos = this.bridge.states?.[name]?.gameplay?.position;
-                    const word = (/(casa|home|house|base|refugio|almacen|almacén|storage|mina|mine|granja|farm|aldea|village)/i.exec(String(b.last_text ?? '')) ?? [])[0];
-                    if (pos && word) this._autoMemory(name, 'place', 'place:' + word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), word.toLowerCase() + ' is at [' + [pos.x, pos.y, pos.z].map(v => Math.round(v)).join(',') + ']', 'minor');
-                }
+
                 // (T44) a successful handover is a notable completed fact; the current order counts as delivered
                 if (action.name === 'givePlayer' && !r?.error && !timed_out && !/could not|don't have|do not have|no .* to give|failed/i.test(String(r?.result ?? ''))) {
                     const who = action.params?.player_name ?? '?';
@@ -759,19 +747,12 @@ export class Brain {
             if (r?.error && !timed_out) result = { ok: false, error: String(r.error).slice(0, 200), reason: /timed? ?out/i.test(String(r.error)) ? 'timeout' : 'error', retryable: true };
             else if (softFail && action?.name !== 'say') result = { ok: false, error: resText.replace(/\s+/g, ' ').slice(0, 200), reason: 'no_effect', retryable: true };
             else result = { ok: true, error: null, reason: null, retryable: false };
-            // (T45) Mindcraft reports digging failures as normal output text ("No obsidian nearby to collect.",
-            // "Don't have right tools to break obsidian."): record them as real failures with the factual reason
             const mineText = (r?.error ? String(r.error) + ' ' : '') + resText;
-            const mineFail = timed_out ? null : miningFailureReason(action?.name, mineText);
+            const mineFail = timed_out ? null : miningFailureCode(action?.name, mineText);
             const isAirBreak = action?.name !== 'placeBlockAt' || action?.params?.type === 'air';
             if (mineFail && isAirBreak) {
-                result = { ok: false, error: mineFail, reason: /herramienta/.test(mineFail) ? 'missing_tool' : /encontr/.test(mineFail) ? 'not_found' : 'no_effect', retryable: true };
-                b.mine_issue = { reason: mineFail, target: miningTargetType(action, b.open_mine?.text ?? ''), action: action?.name, t: this.now() };
-                this.log('mining failed (T45):', name, action?.name, JSON.stringify(mineFail));
-            } else if (isAirBreak && !timed_out && !r?.error && miningSucceeded(action?.name, resText)) {
-                b.mine_issue = null; b.open_mine = null;
-            } else if (action?.name === 'useOn' && b.open_mine && /used \w+ on /i.test(resText)) {
-                b.mine_issue = { reason: 'useOn solo hizo clic derecho y no rompió el bloque', target: miningTargetType(action, b.open_mine.text), action: 'useOn', t: this.now() };
+                result = { ok: false, error: mineFail.raw, reason: mineFail.code, retryable: mineFail.code !== 'missing_tool' };
+                this.log('mining failed:', name, action?.name, mineFail.code);
             }
             // (T48) the attack result itself says the player died ("Successfully killed player.")
             if (action?.name === 'attack' && !r?.error && /successfully killed/i.test(resText)) {
@@ -936,11 +917,8 @@ export class Brain {
         const a = b.action;
         if (a && !a.done && !a.idle_wander) return 'busy with ' + a.name;
         if (b.last_chat_t && now - b.last_chat_t <= this.pickup_chat_window_ms) {
-            // (T42 follow-up) recent chat alone is not enough: only chat that was about items (give/bring/take/keep...)
-            // and whose order is still open (not already delivered) can make a pickup relevant.
             if (b.delivered && b.delivered.seq === b.order_seq) return null;
-            if (ITEM_TALK_RE.test(String(b.last_text ?? ''))) return 'recent item-related player chat ' + Math.round((now - b.last_chat_t) / 1000) + 's ago';
-            return null;
+            return 'recent player chat ' + Math.round((now - b.last_chat_t) / 1000) + 's ago';
         }
         return null;
     }
@@ -1099,14 +1077,10 @@ export class Brain {
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
         const ev_focus = is_event && !entry.pickup;
-        // (T45) remember an open mining order so follow-ups ("pero picalo", "eres un mentiroso") still reroute useOn
-        if (!is_event && !is_bot) {
-            if (detectGoalIntent(entry.text) === 'mine') b.open_mine = { text: String(entry.text).slice(0, 160), t: this.now() };
-            else if (b.open_mine && this.now() - b.open_mine.t > 120000) b.open_mine = null;
-        }
+
         // (T48) recent nearby block placements, read from the zero-token buffer only when a player speaks
         const recentBlocks = (!is_event && !is_bot) ? (this.bridge.block_changes?.promptLine?.(name, Date.now()) ?? '') : '';
-        const mineIssueLine = b.mine_issue && this.now() - b.mine_issue.t < 120000 ? 'LAST MINING ATTEMPT FAILED (real result): ' + b.mine_issue.reason + '. If asked about it, say this plainly; never claim you are mining, that it takes time, or that the block is too hard.' : '';
+        const mineIssueLine = '';
         const heard = is_event ? 'GAME EVENT, not chat: ' + entry.text : is_bot ? 'the bot ' + entry.from + ' says to you (bot-to-bot chat; answer briefly or do what it asks if it makes sense; say "" if nothing to add): "' + entry.text + '"' : (entry.channel === 'whisper' ? 'whispered to you' : entry.addressed ? 'public, says your name' : 'public, to everyone') + ' from ' + entry.from + ': "' + entry.text + '"';
         this._glance(name, entry.from);   // T09: turn to whoever spoke/hit at once, while the model thinks
         let reflex;
@@ -1142,7 +1116,7 @@ export class Brain {
                     if (na && bare(na.name) !== 'stop') running_plan.queue.push({ action: na, say: '', max_seconds: 60 });
                     running_plan.append_request = { entry, r: { ...r } };
                 }
-                if (r.say) { try { const g = guardReplyAgainstFailures(String(r.say), this._recentResults(name, this.now() - 60000), null); if (g.repaired) r.say = g.text; } catch { /* ignore */ } }
+
                 this._say(name, r.say);
                 if (intent === 'append' && r.plan) this._appendPlanned(name, running_plan, entry, spec, names).catch(e => this.log('append plan error', name, e?.message ?? e));
                 this.log('reflex', JSON.stringify({ bot: name, from: entry.from, text: entry.text.slice(0, 80), intent, say: r.say ?? '' }));
@@ -1185,19 +1159,9 @@ export class Brain {
         const inv = this.bridge.states?.[name]?.inventory?.counts ?? {};
         let action = normalizeAction(r.action, spec, names, inv);
         // (Phase 4, T45) warn when the reflex picks an action that cannot achieve the order (e.g. useOn to mine)
-        if (action && !is_event) { try { const mm = checkToolMismatchGuard(entry.text, action); if (mm.mismatch) this.log('tool/intent mismatch (T45):', name, mm.hint); } catch { /* ignore */ } }
+
         // (T45) a right-click action never breaks a block: reroute it to a real digging action, or block it
-        if (action && !is_event) {
-            try {
-                const rr = rerouteMiningAction({ orderText: entry.text, openMineOrder: b.open_mine?.text ?? null, action, recentPlaced: this.bridge.block_changes?.recent?.(name, Date.now(), 'placed') ?? [] });
-                if (rr.rerouted) { this.log('mining rerouted (T45):', name, rr.from, '->', rr.action.name, JSON.stringify(rr.action.params), '(' + rr.why + ')'); action = rr.action; }
-                else if (rr.blocked) {
-                    this.log('mining action blocked (T45):', name, rr.reason);
-                    action = null;
-                    b.mine_issue = { reason: rr.reason, target: miningTargetType(null, b.open_mine?.text ?? entry.text), action: rr.from, t: this.now() };
-                }
-            } catch (e) { this.log('mining reroute error', e?.message ?? e); }
-        }
+
         // (T44) a game event never restarts an order that was already delivered, and never resumes a finished momentary action
         let stale_blocked = false;
         if (is_event && !b.plan) {
@@ -1236,41 +1200,16 @@ export class Brain {
             // (T40) never attack a Creative player as a reaction to being hit
             if (action?.name === 'attack' && (/in Creative mode/.test(entry.text) || (this.bridge.states?.[name]?.nearby?.creativePlayers ?? []).includes(action.params?.target?.player ?? entry.from))) action = null;
         }
-        // (T42 follow-up) a pickup is not a delivery: never hand the picked item over unless an active delivery goal
-        // exists, and never say a handover line ("toma", "aqui tienes", "here you go") without actually giving it.
         if (entry.pickup) {
-            const deliveredNow = !!(b.delivered && b.delivered.seq === b.order_seq);
-            const openItemOrder = !deliveredNow && !!b.last_chat_t && ITEM_TALK_RE.test(String(b.last_text ?? ''));
-            const activeDelivery = !!b.plan || openItemOrder;
+            const activeDelivery = !!b.plan;
             if (action?.name === 'givePlayer' && !activeDelivery) {
-                this.log('pickup givePlayer dropped (T42): no active delivery goal', name);
+                this.log('pickup givePlayer dropped: no active delivery goal', name);
                 action = null; r.plan = false;
             }
             if (r.plan && !activeDelivery) r.plan = false;
-            const handoverSay = HANDOVER_SAY_RE.test(String(r.say ?? ''));
-            if (handoverSay && action?.name !== 'givePlayer' && !r.plan && !b.plan) {
-                this.log('pickup phantom handover line dropped (T42):', name, JSON.stringify(String(r.say ?? '').slice(0, 60)));
-                try {
-                    const fix = await this._callModel(this.reflex_model, reflex_sys, reflex_user
-                        + '\nYour first reaction ("' + String(r.say ?? '').slice(0, 80) + '") pretended to hand the item over, but nobody asked for it and you are not giving anything. React ONLY to having picked this up from the ground: a short neutral comment, thanks, or nothing. Never say "toma"/"aqui tienes"/"here you go". "action" must be null, "plan": false. Output ONLY the JSON.',
-                        { timeout_ms: 5000, max_tokens: 120 });
-                    const f = fix.data ?? {};
-                    r.say = (String(f.say ?? '').trim() && !HANDOVER_SAY_RE.test(String(f.say))) ? f.say : '';
-                } catch (e) { this.log('pickup reply repair failed', name, e?.message ?? e); r.say = ''; }
-                action = null; r.plan = false;
-            }
         }
         if ((is_event || is_bot) && action) { gen = ++b.gen; b.plan = null; }
         const t_decided = Date.now();
-        // (Phase 4, T45) never claim success in the reflex reply while the latest action failed
-        // (T45) after a mining attempt that did not break the block, an excuse ("tarda", "es muy dura", "estoy en ello")
-        // is replaced by the real reason; the reply before the action runs ("ahí voy") is left alone unless it is an excuse
-        if (r.say && !is_event && b.mine_issue && this.now() - b.mine_issue.t < 120000 && isExcuseReply(r.say)) {
-            const honest = honestMiningLine(b.mine_issue);
-            this.log('mining excuse replaced (T45):', name, JSON.stringify(String(r.say).slice(0, 60)), '->', honest);
-            r.say = honest;
-        }
-        if (r.say) { try { const g = guardReplyAgainstFailures(String(r.say), this._recentResults(name, this.now() - 60000), action); if (g.repaired) { this.log('phantom success reply repaired (T45):', name, JSON.stringify(String(r.say).slice(0, 60)), '->', g.text); r.say = g.text; } } catch { /* ignore */ } }
         this._say(name, r.say);
         const first = action ? this._fire(name, action) : null;
         // (T43) a plain "come" (no plan after it): tell the player once the bot really got there
@@ -1406,24 +1345,13 @@ export class Brain {
                 }
                 let action = normalizeAction(step.action, spec, names, curInv);
                 if (!action) { progress.push('step ' + (i + 1) + ' skipped: invalid command ' + JSON.stringify(step.action).slice(0, 80)); continue; }
-                // (Phase 4, T45) warn on a step whose action cannot achieve the order (e.g. useOn to mine)
-                try { const mm = checkToolMismatchGuard(String(plan.goal ?? '') + ' ' + String(entry.text ?? ''), action); if (mm.mismatch) this.log('plan step tool/intent mismatch (T45):', name, 'step', i + 1, mm.hint); } catch { /* ignore */ }
-                let stepAction = action;
-                try {
-                    const rr = rerouteMiningAction({ orderText: String(plan.goal ?? '') + ' ' + String(entry.text ?? ''), openMineOrder: b.open_mine?.text ?? null, action, recentPlaced: this.bridge.block_changes?.recent?.(name, Date.now(), 'placed') ?? [] });
-                    if (rr.rerouted) { this.log('plan step mining rerouted (T45):', name, 'step', i + 1, rr.from, '->', rr.action.name, JSON.stringify(rr.action.params)); stepAction = rr.action; }
-                    else if (rr.blocked) { progress.push('step ' + (i + 1) + ' blocked: ' + rr.reason); this.log('plan step mining blocked (T45):', name, rr.reason); failed = true; break; }
-                } catch { /* ignore */ }
-                // (Phase 4, T46) inventory first: skip a collectBlocks step when the bot already carries enough
+                const stepAction = action;
                 if (action.name === 'collectBlocks') {
                     let sk = null;
-                    // (T46 smart) never skip when the player pointed at a specific block or asked to break/mine it
-                    const applies = inventoryFirstApplies(String(entry.text ?? '') + ' ' + String(b.plan?.order ?? ''));
-                    if (!applies.applies) this.log('inventory-first not applied (T46):', name, applies.reason);
-                    try { sk = applies.applies ? inventoryFirstSkip(action, this.bridge.states?.[name]?.inventory?.counts ?? {}) : null; } catch { sk = null; }
+                    try { sk = inventoryFirstSkip(action, this.bridge.states?.[name]?.inventory?.counts ?? {}); } catch { sk = null; }
                     if (sk?.skip) {
                         progress.push('step ' + (i + 1) + ' skipped: collectBlocks ' + JSON.stringify(action.params) + ' not needed, ' + sk.reason);
-                        this.log('collectBlocks skipped, inventory first (T46):', name, sk.reason);
+                        this.log('collectBlocks skipped, inventory first:', name, sk.reason);
                         continue;
                     }
                 }
@@ -1439,10 +1367,7 @@ export class Brain {
                 if (stepAction !== action) action = stepAction;
                 if (action.name === 'givePlayer' && !res.error && !res.timed_out) gave.push({ player: action.params?.player_name, items: { ...(action.params?.items ?? {}) } });
                 if (!res.error && step.say && action?.name !== 'say') {
-                    // (Phase 4, T45) a step line must not claim success if the latest recorded outcome failed
-                    let line = step.say;
-                    try { const g = guardReplyAgainstFailures(String(step.say), this._recentResults(name), action); if (g.repaired) { this.log('phantom success step line repaired (T45):', name, g.reason); line = g.text; } } catch { /* ignore */ }
-                    this._say(name, line);
+                    this._say(name, step.say);
                 }
                 // (T43) a plan step that walked to a player, with no line of its own and no handover right after: announce arrival
                 const reached = this._playerOf(action);
