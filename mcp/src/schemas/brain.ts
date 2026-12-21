@@ -58,10 +58,16 @@ export const planStepSchema = z.object({
 });
 
 /** Planner reply as specified in PLANNER_RULES: {"goal", "steps" (max 6), "continue"}. */
+/** (T25/T24) optional intent of a reflex/planner reply toward the running plan. */
+export const planIntentSchema = z.enum(['replace', 'append', 'pause', 'resume', 'cancel', 'continue']);
+
 export const plannerReplySchema = z.object({
     goal: z.string(),
     steps: z.array(planStepSchema).max(6),
     continue: z.boolean().default(false),
+    // (T25/T24) how this reply relates to a plan already running; (T34) durable memory updates.
+    plan_intent: planIntentSchema.optional(),
+    memory_ops: z.array(z.unknown()).optional(),
 });
 
 export const planSchema = plannerReplySchema;
@@ -71,6 +77,9 @@ export const reflexDecisionSchema = z.object({
     say: z.string().default(''),
     action: botActionSchema.nullable().default(null),
     plan: z.boolean().default(false),
+    // (T25/T24) how this reply relates to a plan already running; (T34) durable memory updates.
+    plan_intent: planIntentSchema.optional(),
+    memory_ops: z.array(z.unknown()).optional(),
 });
 
 export const taskRecordSchema = z.object({

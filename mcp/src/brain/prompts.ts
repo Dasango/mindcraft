@@ -22,7 +22,9 @@ export const COMPACT_REFLEX_RULES: readonly string[] = [
     T45_HONEST_RULE,
     T46_INVENTORY_FIRST_RULE,
     'Targets: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
-    'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
+    'Mid-task (T25): if a plan is running and the new message adds something for later use "plan_intent": "append"; to change the task use "replace"; to stop use "cancel"; to wait use "pause"; to go on with a paused task use "resume"; for a question that must not interrupt use "continue". Multi-step orders (T24): keep every part of the order.',
+    'Memory (T34): to remember/forget something durable ("recuerda que...", "olvida...") add "memory_ops": [{"op": "write"|"update"|"forget", "category": "player"|"place"|"rule"|"goal"|"completed_deed", "key": "short_stable_key", "text": "..."}]. Reuse the same key to correct a fact.',
+    'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean, "plan_intent"?: string, "memory_ops"?: [...]}',
 ];
 
 export const COMPACT_PLANNER_RULES: readonly string[] = [
@@ -32,7 +34,8 @@ export const COMPACT_PLANNER_RULES: readonly string[] = [
     'Counts are exact: rely on the measured inventory change, not on beliefs.',
     T45_HONEST_RULE,
     T46_INVENTORY_FIRST_RULE,
-    'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
+    'Memory (T34): you may add "memory_ops" (same format as the reflex) to save a finished deed, a place or a future goal.',
+    'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean, "memory_ops"?: [...]}',
 ];
 
 export interface PromptInput {

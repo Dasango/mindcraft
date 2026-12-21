@@ -18,6 +18,10 @@ import { buildHouse as buildHouseByHand, summarize as summarizeBuild } from './b
 // (Phase 4) typed guardrails compiled from mcp/src (npm run build / npm test build mcp/dist first).
 import { guardReplyAgainstFailures, checkToolMismatchGuard, inventoryFirstSkip } from './dist/index.js';
 import { detectGoalIntent } from './dist/state/honest_errors.js';
+// (T34, T25/T24) 3-layer memory + reactive thinking helpers compiled from mcp/src.
+import { MemoryManager } from './dist/index.js';
+import { normalizeMemoryOps, legacyFactsToOps, deedKey, compactMemoryLines, normalizePlanIntent, noticedValuables, mentionsPlace } from './dist/brain/thinking.js';
+import { existsSync } from 'fs';
 // (T45/T48) mining honesty + recent block-change / player-death awareness
 import { rerouteMiningAction, miningFailureReason, miningSucceeded, isExcuseReply, honestMiningLine, miningTargetType } from './world_events.js';
 import { parseDeathMessage } from './live.js';
@@ -197,7 +201,9 @@ const REFLEX_RULES = [
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Memory & finished tasks (T44): lines in "Recent" carry their age; older chat/actions are forgotten. "Active goal: none" means no task is pending. "Past completed facts" already happened: never redo them (e.g. deliver again something already given) unless a NEW message asks for it again. A hit, death or pickup is NOT a new request.',
     'Reacting to a GAME EVENT (hurt, died) while "Active goal" is none: react to the event itself, in character (comment, look, move away, or nothing). NEVER start, continue or resume an earlier finished action or order (no dancing again, no fetching/giving items again) just because of the event.',
-    'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean}',
+    'Mid-task (T25): if "Active goal" shows a running task and the NEW message adds something to do afterwards, answer with "plan_intent": "append" (the current task keeps going). If it changes the task, "replace"; if it says stop, "cancel"; if it says wait, "pause"; if it asks to continue/go on with what you were doing, "resume"; if it is only a question/comment, "continue" with "action": null. Otherwise omit "plan_intent".',
+    'Memory (T34): if the player asks you to remember something ("recuerda que...", "mi casa esta...", "nunca...") or to forget it ("olvida..."), add "memory_ops": [{"op": "write"|"update"|"forget", "category": "player"|"place"|"rule"|"goal"|"completed_deed", "key": "short_stable_key", "text": "..."}]. Use stable keys like "player:home" or "rule:no_griefing" so a correction replaces the old fact. Omit "memory_ops" otherwise.',
+    'Output ONLY JSON: {"say": string, "action": {"name": string, "params": object} | null, "plan": boolean, "plan_intent"?: string, "memory_ops"?: [...]}',
     'Commands:',
 ].join('\n');
 
@@ -218,7 +224,9 @@ const PLANNER_RULES = [
     'Counts are exact: if the order names a number, the order is done only when "Inventory change since the order" shows that exact amount (or given exactly). Until then set "continue": true.',
     'Targets are objects: {"player":"<name>"} | {"entity_type":"cow"} | {"block_type":"oak_log"} | {"block_loc":[x,y,z]}.',
     'Finished means finished (T44): "Past completed facts" already happened; never plan them again unless the Order is a new request for them. After handing items over with givePlayer, the delivery is done: do not collect or give the same items again in the VERIFY round unless the measured inventory change shows less than the ordered amount was given.',
-    'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean}',
+    'All parts (T24): keep EVERY part of the Order, in order, until each one is done; never drop an earlier part (e.g. "come here" in "come here and dance"). If "Noticed nearby" shows something valuable, you may save it as a future "goal" with memory_ops, but finish the current order first.',
+    'Memory (T34): you may add "memory_ops": [{"op": "write"|"update"|"forget", "category": ..., "key": ..., "text": ...}] to save a durable fact, place or future goal.',
+    'Output ONLY JSON: {"goal": string, "steps": [...], "continue": boolean, "memory_ops"?: [...]}',
     'Commands:',
 ].join('\n');
 
@@ -272,6 +280,7 @@ export class Brain {
         this.idle_wander_enabled = options.idleWander !== false;
         this.now = options.now ?? (() => Date.now());   // (T44) injectable clock for memory-age tests
         this.memory_ttl = { ...MEMORY_TTL, ...(options.memoryTtl ?? {}) };
+        this.memory_dir = options.memoryDir ?? null;   // (T34) where <name>.memory.json lives (default: the bot store dir)
         bridge.event_listeners?.push(this._onEvent);
     }
 
@@ -315,7 +324,87 @@ export class Brain {
             b.hist = saved.history.map((line, i) => ({ t: saved.history_t[i] ?? old_t, line }));
             b.history = b.hist.map(h => h.line);
         }
+        b.mem = this._makeMemory(name, b);
         return b;
+    }
+
+    /** (T34) one MemoryManager per bot: semantic layer persisted in <store dir>/<name>.memory.json. */
+    _makeMemory(name, b) {
+        let filePath;
+        try {
+            const dir = this.memory_dir ?? this.bridge.store?.dir ?? null;
+            if (dir) filePath = path.join(dir, String(name).replace(/[^A-Za-z0-9_.-]/g, '_') + '.memory.json');
+        } catch { filePath = undefined; }
+        const fresh = !filePath || !existsSync(filePath);
+        let mem;
+        try {
+            mem = new MemoryManager({ bot: name, now: this.now, semantic: { ...(filePath ? { filePath } : {}), maxCompletedDeeds: 15, maxPerCategory: 30 } });
+        } catch (e) { this.log('memory init failed', name, e?.message ?? e); mem = new MemoryManager({ bot: name, now: this.now }); }
+        if (fresh) {
+            // migrate legacy notableFacts (meta.brain.facts in <name>.json) once
+            try {
+                for (const op of legacyFactsToOps(b.saved?.facts ?? b.facts ?? [])) mem.applyMemoryOperation({ op: 'write', category: op.category, key: op.key, text: op.text, importance: 'core' });
+                for (const note of b.saved?.notes ?? []) mem.applyMemoryOperation({ op: 'write', category: 'player', key: 'note:' + String(note).toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40), text: String(note).slice(0, 200) });
+                if (b.saved?.personality) mem.applyMemoryOperation({ op: 'write', category: 'rule', key: 'rule:personality', text: 'Personality: ' + String(b.saved.personality).slice(0, 180), importance: 'core' });
+                if (filePath && mem.semantic.size() > 0) mem.semantic.save();
+            } catch (e) { this.log('memory migration failed', name, e?.message ?? e); }
+        }
+        return mem;
+    }
+
+    /** (T34) apply the optional memory_ops of a model reply. Zero extra model calls. */
+    _applyMemoryOps(name, raw) {
+        if (raw == null) return 0;
+        const b = this._bot(name);
+        const { ops, rejected } = normalizeMemoryOps(raw);
+        if (rejected.length) this.log('memory_ops rejected (T34):', name, rejected.join(' | ').slice(0, 200));
+        let n = 0;
+        for (const op of ops) {
+            const r = b.mem.applyMemoryOperation(op);
+            if (r.ok) n++; else this.log('memory op failed (T34):', name, r.error);
+        }
+        if (n) this.log('memory_ops applied (T34):', name, n);
+        return n;
+    }
+
+    /** (T34) automatic durable write, no model call. */
+    _autoMemory(name, category, key, text, importance = 'core') {
+        try { this._bot(name).mem.applyMemoryOperation({ op: 'write', category, key, text: String(text).slice(0, 200), importance }); }
+        catch (e) { this.log('auto memory failed', name, e?.message ?? e); }
+    }
+
+    /** (T34) compact pinned core + top-3 relevant semantic memories for this query. */
+    _semanticMemoryLines(name, query = '') {
+        try {
+            const b = this._bot(name);
+            const all = b.mem.semantic.all(this.now());
+            if (!all.length) return '';
+            const legacy = new Set((b.facts ?? []).map(f => String(f.text).trim().toLowerCase()));
+            const retrieved = b.mem.semantic.retrieveTopK(String(query ?? ''), { k: 6, now: this.now() })
+                .filter(f => !(f.category === 'completed_deed' && legacy.has(String(f.text).trim().toLowerCase())));
+            const { pinned, relevant } = compactMemoryLines(all, retrieved, { maxPinned: 3, k: 3 });
+            const out = [];
+            if (pinned.length) out.push('Pinned memory: ' + pinned.join(' | '));
+            if (relevant.length) out.push('Relevant memories: ' + relevant.join(' | '));
+            return out.join('\n');
+        } catch { return ''; }
+    }
+
+    /** (T25) zero-token side-goal: valuable blocks seen while busy are remembered and shown on the next turn. */
+    _noteSideGoals(name) {
+        const b = this._bot(name);
+        const busy = !!b.plan || !!(b.action && !b.action.done && !b.action.idle_wander);
+        const found = noticedValuables(this.bridge.states?.[name]?.nearby?.notableBlocks ?? []);
+        if (busy && found.length) {
+            b.noticed ??= {};
+            for (const f of found) {
+                if (!b.noticed[f]) { try { b.mem.working.addEvent('noticed nearby: ' + f); } catch { /* ignore */ } }
+                b.noticed[f] = this.now();
+            }
+        }
+        const fresh = Object.entries(b.noticed ?? {}).filter(([, t]) => this.now() - t <= 3 * 60 * 1000).map(([k]) => k);
+        b.noticed = Object.fromEntries(fresh.map(k => [k, b.noticed[k]]));
+        return fresh.length ? 'Noticed nearby: ' + fresh.join(', ') + ' (you can remember it as a future goal; do not drop the current task for it).' : '';
     }
     _remember(name, line) {
         const b = this._bot(name); b.history.push(line); b.hist.push({ t: this.now(), line });
@@ -348,6 +437,7 @@ export class Brain {
         b.facts.push({ t: this.now(), text: String(text).slice(0, 140) });
         if (b.facts.length > this.memory_ttl.facts_max) b.facts.splice(0, b.facts.length - this.memory_ttl.facts_max);
         this._persist(name);
+        this._autoMemory(name, 'completed_deed', deedKey(text), text);
     }
     _factsLine(name) {
         const b = this._bot(name);
@@ -410,6 +500,20 @@ export class Brain {
         return p;
     }
 
+    /** (T25) a paused plan can be resumed within 2 min. */
+    _livePaused(name) {
+        const b = this._bot(name);
+        const p = b.paused;
+        if (!p) return null;
+        if (this.now() - p.paused_at > this.memory_ttl.prev_plan_ms) { b.paused = null; return null; }
+        return p;
+    }
+    _pausedLine(name) {
+        const p = this._livePaused(name);
+        if (!p) return '';
+        return 'Paused task: "' + p.goal + '" (remaining steps: ' + (p.steps.map(st => bare(st?.action?.name || '?')).join(', ') || 'none') + '). If asked to continue/sigue, use "plan_intent": "resume".';
+    }
+
     _memoryLines(name) {
         const s = this._bot(name).saved;
         if (!s) return '';
@@ -451,6 +555,9 @@ export class Brain {
             (st.nearby?.notableBlocks?.length ? 'Nearby blocks: ' + st.nearby.notableBlocks.slice(0, 10).join(', ') + '.' : ''),
             (() => { const g = b.plan ?? this._livePrevPlan(name); return g ? 'Active goal: ' + g.goal + (g.order ? ' (order: "' + String(g.order).slice(0, 100) + '")' : '') + (g.remaining?.length ? ' | remaining: ' + g.remaining.join(', ') : '') + (b.plan ? '' : ' (interrupted)') : 'Active goal: none.'; })(),
             this._memoryLines(name),
+            this._semanticMemoryLines(name, this._bot(name).last_text ?? ''),
+            this._noteSideGoals(name),
+            this._pausedLine(name),
             this._worldEventsLine(),
             this._factsLine(name),
             (() => { const r = this._recentLines(name); return 'Recent:' + (r.length ? '\n- ' + r.join('\n- ') : ' nothing recent.'); })(),
@@ -552,7 +659,12 @@ export class Brain {
             this.last_build = rep;
             this._remember(name, 'did buildHouse -> ' + line.slice(0, 160));
             this.log('build report', name, JSON.stringify(rep).slice(0, 600));
-            if (!rep.cancelled) { this._noteFact(name, 'built: ' + line.slice(0, 100)); await this._reportBuild(name, line); }
+            if (!rep.cancelled) {
+                this._noteFact(name, 'built: ' + line.slice(0, 100));
+                const pos = this.bridge.states?.[name]?.gameplay?.position;
+                if (pos && !rep.error) this._autoMemory(name, 'place', 'place:house', 'house built near [' + [pos.x, pos.y, pos.z].map(v => Math.round(v)).join(',') + ']', 'minor');
+                await this._reportBuild(name, line);
+            }
             return { result: line, error: rep.error ?? null };
         }).catch(e => ({ error: e?.message ?? String(e) })).finally(() => {
             rec.done = true;
@@ -590,6 +702,12 @@ export class Brain {
                 const out = timed_out ? 'still running after ' + Math.round((Date.now() - t) / 1000) + 's' : (r?.error ? 'ERROR ' + r.error : String(r?.result ?? 'done'));
                 if (!idle_wander) this._remember(name, 'did ' + action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 140));
                 if (!idle_wander && !reflex_dodge && EPHEMERAL_ACTIONS.test(action.name)) b.last_ephemeral = { name: action.name, t: this.now() };
+                // (T34) reached a named place (home/base/casa...) the player talked about: remember its coordinates
+                if (action.name === 'goTo' && !idle_wander && !reflex_dodge && !r?.error && !timed_out && mentionsPlace(b.last_text ?? '')) {
+                    const pos = this.bridge.states?.[name]?.gameplay?.position;
+                    const word = (/(casa|home|house|base|refugio|almacen|almacén|storage|mina|mine|granja|farm|aldea|village)/i.exec(String(b.last_text ?? '')) ?? [])[0];
+                    if (pos && word) this._autoMemory(name, 'place', 'place:' + word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), word.toLowerCase() + ' is at [' + [pos.x, pos.y, pos.z].map(v => Math.round(v)).join(',') + ']', 'minor');
+                }
                 // (T44) a successful handover is a notable completed fact; the current order counts as delivered
                 if (action.name === 'givePlayer' && !r?.error && !timed_out && !/could not|don't have|do not have|no .* to give|failed/i.test(String(r?.result ?? ''))) {
                     const who = action.params?.player_name ?? '?';
@@ -920,9 +1038,17 @@ export class Brain {
         b.bot_depth = is_bot ? (entry.depth ?? 1) : 0;
         if (!is_event && !is_bot) { this._last_player_text = entry.text; b.last_from = entry.from; b.last_text = entry.text; b.last_chat_t = this.now(); b.order_seq++; }
         // a new order supersedes any plan still running; preserve prev_plan so partial updates (T24) keep remaining subtasks
-        let gen = (is_event || is_bot) ? b.gen : ++b.gen;
-        const prev_plan = (!is_event && !is_bot && b.plan) ? { ...b.plan, remaining: [...(b.plan.remaining ?? [])], interrupted_at: this.now() } : null;
-        if (!is_event && !is_bot) { b.plan = null; b.prev_plan = prev_plan; this._cancelIdleWander(name); }
+        // (T25) EXCEPT while a plan is running (or paused): then the plan keeps going until the model says how the
+        // new message relates to it (plan_intent: append / pause / continue / resume / replace / cancel).
+        const pturn = !is_event && !is_bot;
+        b.turn_seq = (b.turn_seq ?? 0) + 1;
+        const turn = b.turn_seq;
+        const defer = pturn && (!!b.plan || !!this._livePaused(name));
+        const running_plan = defer ? b.plan : null;
+        let gen = (is_event || is_bot || defer) ? b.gen : ++b.gen;
+        const prev_plan = (pturn && b.plan) ? { ...b.plan, remaining: [...(b.plan.remaining ?? [])], interrupted_at: this.now() } : null;
+        if (pturn && !defer) { b.plan = null; b.prev_plan = prev_plan; this._cancelIdleWander(name); }
+        if (pturn && defer) this._cancelIdleWander(name);
         const spec = await this._commands(name);
         const cmds = compactCommands(spec);
         const names = [...new Set([...(this.bridge.agents ?? []).map(a => a.name), ...Object.values(this.bridge.states ?? {}).flatMap(s => s?.nearby?.humanPlayers ?? []), entry.from])];
@@ -950,8 +1076,66 @@ export class Brain {
             return;
         }
         if (!is_event) this._remember(name, entry.from + ' (' + (entry.channel === 'whisper' ? 'whisper' : 'public') + '): ' + entry.text.slice(0, 120));
-        if (b.gen !== gen) return;           // an even newer message arrived while thinking
+        if (b.gen !== gen || b.turn_seq !== turn) return;           // an even newer message arrived while thinking
         const r = reflex.data ?? {};
+        this._applyMemoryOps(name, r.memory_ops);   // (T34) durable memory updates from this same reply
+        // (T25) decide what happens to the plan that was running when this message arrived
+        if (defer) {
+            const intent = normalizePlanIntent(r.plan_intent);
+            const samePlan = running_plan && b.plan === running_plan;
+            const pausedNow = this._livePaused(name);
+            const wantsStop = bare(r.action?.name) === 'stop';
+            const keepGoing = (intent === 'append' && samePlan)
+                || (intent === 'continue' && samePlan && !wantsStop)
+                || (intent === 'pause' && !samePlan && !pausedNow && !r.plan && !r.action)   // nothing to pause, nothing new
+                || (intent === 'append' && !samePlan && !r.plan && !r.action);
+            if (keepGoing) {
+                this.log('plan intent (T25):', intent, name, 'keeps the running plan');
+                if (intent === 'append') {
+                    const na = normalizeAction(r.action, spec, names, this.bridge.states?.[name]?.inventory?.counts ?? {});
+                    if (na && bare(na.name) !== 'stop') running_plan.queue.push({ action: na, say: '', max_seconds: 60 });
+                    running_plan.append_request = { entry, r: { ...r } };
+                }
+                if (r.say) { try { const g = guardReplyAgainstFailures(String(r.say), this._recentResults(name, this.now() - 60000), null); if (g.repaired) r.say = g.text; } catch { /* ignore */ } }
+                this._say(name, r.say);
+                if (intent === 'append' && r.plan) this._appendPlanned(name, running_plan, entry, spec, names).catch(e => this.log('append plan error', name, e?.message ?? e));
+                this.log('reflex', JSON.stringify({ bot: name, from: entry.from, text: entry.text.slice(0, 80), intent, say: r.say ?? '' }));
+                return;
+            }
+            if (intent === 'resume' && pausedNow && !samePlan) {
+                this._say(name, r.say);
+                gen = ++b.gen;
+                this.log('plan intent (T25): resume', name, JSON.stringify(pausedNow.goal));
+                this._resumePaused(name, gen, spec, names).catch(e => this.log('resume error', name, e?.message ?? e));
+                return;
+            }
+            if (intent === 'pause' && samePlan) {
+                const q = running_plan.queue ?? [];
+                const from = Math.max(0, (running_plan.cursor ?? 0));
+                b.paused = { goal: running_plan.goal, order: running_plan.order, entry: running_plan.entry ?? entry, steps: q.slice(from).map(st => ({ ...st })), paused_at: this.now() };
+                gen = ++b.gen;
+                b.plan = null;
+                this.log('plan intent (T25): pause', name, 'remaining', b.paused.steps.length);
+                await this.bridge.runCommand(name, 'stop', {}, { timeout_ms: 8000 }).catch(() => {});
+                this._say(name, r.say);
+                return;
+            }
+            // replace / cancel / anything else: legacy behaviour (the new message supersedes the running plan)
+            gen = ++b.gen;
+            b.plan = null; b.prev_plan = prev_plan;
+            if (intent === 'replace' || intent === 'cancel' || wantsStop) {
+                this.log('plan intent (T25):', intent ?? 'stop', name, '-> stop current action');
+                await this.bridge.runCommand(name, 'stop', {}, { timeout_ms: 8000 }).catch(() => {});
+                if (b.turn_seq !== turn) return;
+            }
+            if (intent === 'cancel') { b.prev_plan = null; b.paused = null; r.plan = false; if (bare(r.action?.name) !== 'stop') r.action = null; }
+            if (intent === 'replace' || intent === 'cancel') b.paused = null;
+            if (b.turn_seq !== turn) return;
+        } else if (pturn && normalizePlanIntent(r.plan_intent) === 'resume' && this._livePaused(name) && !r.plan) {
+            this._say(name, r.say);
+            this._resumePaused(name, gen, spec, names).catch(e => this.log('resume error', name, e?.message ?? e));
+            return;
+        }
         const inv = this.bridge.states?.[name]?.inventory?.counts ?? {};
         let action = normalizeAction(r.action, spec, names, inv);
         // (Phase 4, T45) warn when the reflex picks an action that cannot achieve the order (e.g. useOn to mine)
@@ -1054,6 +1238,56 @@ export class Brain {
 
     _planLooksLikeDelivery() { return true; }   // events after a delivery: any planned item/goTo reaction re-runs it
 
+    /** (T25) append: ask the planner for the steps of the added order and queue them after the running ones. */
+    async _appendPlanned(name, target, entry, spec, names) {
+        const b = this._bot(name);
+        const cmds = compactCommands(spec);
+        const remaining = (target.queue ?? []).slice(target.cursor ?? 0).map(st => bare(st?.action?.name || '?'));
+        const extra = 'Order: ' + entry.from + ': "' + entry.text + '"\nThis message APPENDS to the task already running ("' + String(target.goal ?? '') + '", remaining steps: ' + (remaining.join(', ') || 'none') + '). '
+            + 'Plan ONLY the steps for this added order; they will run AFTER the remaining steps of the running task. Do not repeat the running task.';
+        let plan;
+        try {
+            plan = (await this._callModel(this.planner_model, PLANNER_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, extra), { timeout_ms: 15000, max_tokens: 500 })).data;
+        } catch (e) { this.log('append planner failed', name, e?.message ?? e); return; }
+        if (!plan || !Array.isArray(plan.steps)) return;
+        this._applyMemoryOps(name, plan.memory_ops);
+        if (b.plan !== target) { this.log('append dropped (T25): the running task changed meanwhile', name); return; }
+        const add = plan.steps.slice(0, 6).map(st => ({ ...st, appended: true }));
+        target.queue.push(...add);
+        target.remaining = target.queue.slice(target.cursor ?? 0).map(st => bare(st?.action?.name || '?'));
+        target.appended_any = true;
+        this.log('appended steps (T25):', name, JSON.stringify(add.map(st => st?.action?.name)));
+    }
+
+    /** (T25) resume a paused task: run its saved remaining steps in order, without a new model call. */
+    async _resumePaused(name, gen, spec, names) {
+        const b = this._bot(name);
+        const p = this._livePaused(name);
+        if (!p) return;
+        b.paused = null;
+        const steps = p.steps.map(st => ({ ...st }));
+        b.plan = { goal: p.goal, order: p.order, steps: steps.length, at: 0, round: 0, remaining: steps.map(st => bare(st?.action?.name || '?')), queue: steps, cursor: 0, entry: p.entry };
+        const progress = [];
+        for (let i = 0; i < steps.length; i++) {
+            if (b.gen !== gen) return;
+            b.plan.cursor = i;
+            b.plan.remaining = steps.slice(i).map(st => bare(st?.action?.name || '?'));
+            const curInv = this.bridge.states?.[name]?.inventory?.counts ?? {};
+            const action = normalizeAction(steps[i].action, spec, names, curInv);
+            if (!action) { progress.push('skipped invalid ' + JSON.stringify(steps[i].action).slice(0, 60)); continue; }
+            const cap = Math.min(Math.max(Number(steps[i].max_seconds) || 60, 3), 300) * 1000;
+            const res = await this._fire(name, action, cap);
+            if (b.gen !== gen) return;
+            if (b.plan) b.plan.cursor = i + 1;
+            progress.push(action.name + ' -> ' + (res?.error ? 'ERROR ' + res.error : 'done'));
+            if (res?.error && !res.timed_out) break;
+        }
+        if (b.gen !== gen) return;
+        this._remember(name, 'me: resumed and finished "' + p.goal + '"');
+        b.plan = null;
+        this._scheduleIdleWander(name);
+    }
+
     async _runPlan(name, gen, entry, first_action, first_promise, spec, cmds, names, prev_plan = null) {
         const b = this._bot(name);
         const is_event = entry.channel === 'event';
@@ -1065,6 +1299,9 @@ export class Brain {
         const deltaNow = () => inventoryDelta(inv0, this.bridge.states?.[name]?.inventory?.counts ?? {});
         let verified = false;
         let first_arrival_checked = false;
+        // (T25) placeholder so a message arriving while the planner thinks can still append/pause this task
+        b.plan = { goal: String(entry.text ?? '').slice(0, 120), order: entry.text, steps: 0, at: 0, round: 0, remaining: [], queue: [], cursor: 0, entry, pending: true };
+        const owner = b.plan;
         for (let round = 0; round < 4; round++) {
             if (b.gen !== gen) return;
             if (b.gen !== gen) return;
@@ -1075,11 +1312,17 @@ export class Brain {
             let plan;
             try {
                 plan = (await this._callModel(this.planner_model, PLANNER_RULES.replace('NAME', name) + '\n' + cmds, this._context(name, extra), { timeout_ms: 15000, max_tokens: 700 })).data;
-            } catch (e) { this.log('planner failed', name, e?.message ?? e); return; }
-            if (b.gen !== gen || !plan || !Array.isArray(plan.steps)) return;
+            } catch (e) { this.log('planner failed', name, e?.message ?? e); if (b.plan === owner && owner.pending) b.plan = null; return; }
+            if (b.gen !== gen || !plan || !Array.isArray(plan.steps)) { if (b.plan === owner && owner.pending) b.plan = null; return; }
+            this._applyMemoryOps(name, plan.memory_ops);   // (T34)
             const steps = plan.steps.slice(0, 6);
+            // (T25) steps appended while the planner was thinking stay queued after the planned steps
+            // ...and steps appended earlier that have not run yet survive a re-plan / verify round (T24 retention)
+            const early = (b.plan === owner && Array.isArray(owner.queue)) ? owner.queue.splice(0)
+                : (round > 0 && b.plan && Array.isArray(b.plan.queue)) ? b.plan.queue.slice(b.plan.cursor ?? 0).filter(st => st.appended) : [];
+            steps.push(...early);
             b.prev_plan = null;
-            b.plan = { goal: String(plan.goal ?? '').slice(0, 120), order: entry.text, steps: steps.length, at: 0, round, remaining: steps.map(s => bare(s?.action?.name || '?')) };
+            b.plan = { goal: String(plan.goal ?? '').slice(0, 120), order: entry.text, steps: steps.length, at: 0, round, remaining: steps.map(s => bare(s?.action?.name || '?')), queue: steps, cursor: 0, entry };
             this.log('plan', name, 'round', round, JSON.stringify(plan).slice(0, 600));
             // the reflex's first action keeps running until it is done (or 25 s), then the plan takes over
             if (round === 0 && first_promise) await (first_action?.name === 'buildHouse' ? first_promise : Promise.race([first_promise, new Promise(r => setTimeout(r, 25000))]));
@@ -1103,8 +1346,10 @@ export class Brain {
                 }
             }
             let failed = false;
+            let appended_round = false;
             for (let i = 0; i < steps.length; i++) {
                 if (b.gen !== gen) return;
+                b.plan.cursor = i;
                 b.plan.at = i + 1;
                 b.plan.remaining = steps.slice(i).map(s => bare(s?.action?.name || '?'));
                 const step = steps[i];
@@ -1159,6 +1404,9 @@ export class Brain {
                 }
                 const out = res.timed_out ? 'ran ' + cap / 1000 + 's (moved on)' : res.error ? 'ERROR ' + res.error : String(res.result ?? 'done');
                 progress.push(action.name + ' ' + JSON.stringify(action.params) + ' -> ' + out.replace(/\s+/g, ' ').slice(0, 160));
+                if (b.plan) b.plan.cursor = i + 1;
+                if (step.appended) appended_round = true;
+                this._noteSideGoals(name);   // (T25) zero-token side-goal check at each step boundary
                 if (res.error && !res.timed_out) { failed = true; break; }
             }
             // (T17, T38) one check round after item/placement work: the planner sees the measured delta before it may stop
@@ -1168,6 +1416,7 @@ export class Brain {
                 await new Promise(r => setTimeout(r, 1200)); // let the inventory state catch up
                 continue;
             }
+            // (T25) steps appended by the player after the plan was made still have to be checked by the planner
             if (!failed && !plan.continue) { this._remember(name, 'me: finished "' + b.plan.goal + '", inventory change: ' + deltaLine(deltaNow())); b.plan = null; b.prev_plan = null; this._scheduleIdleWander(name); return; }
         }
         b.plan = null; b.prev_plan = null;
