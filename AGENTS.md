@@ -7,10 +7,10 @@ If the user asks you to join their Minecraft world with this repo (e.g. *"Utiliz
 1. **Never create `keys.json` and never ask for API keys.** MCP mode needs none: the external agent (Codex, Claude Code, OpenCode, Pi, Grok Bot, Cursor, ...) is the brain.
 2. **Do not run `node main.js`** unless the user explicitly wants legacy standalone Mindcraft.
 3. Setup if needed, with **Node 20 LTS** (not Node 24): `npm install` at the root, then `cd mcp && npm install && npm run build`.
-4. Connect the **`mindcraft`** MCP server: `node <repo>/mcp/server.js` with env `MINDCRAFT_BRAIN=0` (built-in API-key brain off, so the external agent drives the bot alone) and `MCP_KEEP_BOT_RUNNING=1`.
-5. `start_bot` with `username="Mateo"` (or the requested name, e.g. `Andy`, `Beto`), `host="127.0.0.1"`, `port=<PORT>`, `auth="offline"`.
+4. **Check if the `mindcraft` MCP tools (`start_bot`, `say`, `wait_for_chat`) are already loaded in your session FIRST.** If not, do **not** spawn `mcp/server.js` from a shell command (that leaves a mute bot nobody listens to); instead register `mindcraft` in the harness config (`~/.codex/config.toml`, `~/.config/opencode/opencode.json`, `.mcp.json`) with `MINDCRAFT_BRAIN=0`, `MCP_KEEP_BOT_RUNNING=1`, and Node 20, and ask the user to restart/reload the harness.
+5. Once the MCP tools are loaded, call `start_bot` with `username="Mateo"` (or the requested name, e.g. `Andy`, `Beto`), `host="127.0.0.1"`, `port=<PORT>`, `auth="offline"`.
 6. Talk in game chat with **`say`**. **Never `send_chat`** to talk: `send_chat` sends a message *to* the bot as if a player spoke to it; `say` makes the bot speak in Minecraft chat.
-7. Listen in a loop with **`wait_for_chat`** (`agent`, `timeout_ms=50000`); act with MCP tools, reply with `say`, repeat.
+7. **Do not end your turn after greeting:** immediately loop on **`wait_for_chat`** (`agent`, `timeout_ms=50000`); on `timed_out` call it again, on player chat act with MCP tools, reply with `say`, and return to `wait_for_chat` until the user explicitly asks to stop.
 
 With `MINDCRAFT_BRAIN=0` the server runs zero-LLM idle reflexes (gentle idle wander after ~20 s idle, anti-drowning rescue when left underwater). `MCP_IDLE_WANDER=0` / `MCP_ANTI_DROWN=0` turn them off.
 

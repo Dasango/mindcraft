@@ -42,7 +42,21 @@ Register the MCP server in your harness. The command is `node <absolute path to 
 }
 ```
 
-Some harnesses use a different shape, for example OpenCode (`opencode.json`):
+Other common harness shapes:
+
+- **Codex (`~/.codex/config.toml`):**
+
+```toml
+[mcp_servers.mindcraft]
+command = "node"
+args = ["<absolute path to repo>/mcp/server.js"]
+
+[mcp_servers.mindcraft.env]
+MINDCRAFT_BRAIN = "0"
+MCP_KEEP_BOT_RUNNING = "1"
+```
+
+- **OpenCode (`~/.config/opencode/opencode.json`):**
 
 ```json
 {
@@ -57,7 +71,7 @@ Some harnesses use a different shape, for example OpenCode (`opencode.json`):
 }
 ```
 
-On Windows use forward slashes or escaped backslashes in the path, e.g. `"C:/Users/me/mindcraft/mcp/server.js"`. If `node` on your PATH is not Node 20, put the full path to the Node 20 binary as the command.
+On Windows use forward slashes or escaped backslashes in the path, e.g. `"C:/Users/me/mindcraft/mcp/server.js"`. If `node` on your PATH is not Node 20, put the full path to the Node 20 binary as `command`.
 
 What the environment variables do:
 
@@ -66,8 +80,6 @@ What the environment variables do:
 
 Optional: `MCP_IDLE_WANDER=0` turns off the gentle zero-LLM idle wander (on by default with `MINDCRAFT_BRAIN=0`), and `MCP_ANTI_DROWN=0` turns off the zero-LLM anti-drowning rescue.
 
-If your harness cannot register MCP servers through config, it can still spawn `node mcp/server.js` and speak MCP over stdio.
-
 ## Agent Playbook (read this first, AI agents)
 
 When the user asks you to join their Minecraft world with this repo:
@@ -75,11 +87,12 @@ When the user asks you to join their Minecraft world with this repo:
 1. **Do NOT create `keys.json` and do NOT ask the user for API keys.** MCP mode needs none.
 2. **Do NOT run `node main.js`** unless the user explicitly asks for the legacy upstream Mindcraft mode (that mode uses its own model and API keys).
 3. Install if needed (`npm install` at the root, then `npm install && npm run build` in `mcp/`), with **Node 20**.
-4. Connect to the **`mindcraft` MCP server**: `node <repo>/mcp/server.js` with `MINDCRAFT_BRAIN=0` (and `MCP_KEEP_BOT_RUNNING=1`).
+4. **Check if the `mindcraft` MCP tools (`start_bot`, `say`, `wait_for_chat`) are already loaded in your current session FIRST.**
+   - **If they are NOT loaded in this session:** do **NOT** spawn `mcp/server.js` from a terminal/shell command to put the bot in game — that leaves a mute bot in Minecraft with nobody listening to chat! Instead, register the `mindcraft` MCP server in the harness's config file (`~/.codex/config.toml`, `~/.config/opencode/opencode.json`, `.mcp.json`, etc.) with `MINDCRAFT_BRAIN=0`, `MCP_KEEP_BOT_RUNNING=1`, and the Node 20 binary path, then tell the user plainly to **restart/reload the harness** and re-send their prompt so the MCP tools are live in the session.
 5. Get the LAN port from the user if they did not give it (the port shown when the world is opened to LAN). Never guess a port.
-6. Join: call **`start_bot`** with `username="Mateo"`, `host="127.0.0.1"`, `port=<PORT>`, `auth="offline"`. Use the bot name the user asks for (e.g. `Andy`, `Beto`). If the bot is already in game, `start_bot` reuses it.
+6. Once the `mindcraft` MCP tools are loaded, join: call **`start_bot`** with `username="Mateo"`, `host="127.0.0.1"`, `port=<PORT>`, `auth="offline"`. Use the bot name the user asks for (e.g. `Andy`, `Beto`). If the bot is already in game, `start_bot` reuses it.
 7. **Speak in game chat with `say`.** **NEVER use `send_chat` to talk**: `send_chat` injects a message *to* the bot as if a player spoke to it, while `say` makes the bot itself talk in Minecraft chat. (Equivalent: `run_command` with `name="say"` and `params={"message": "..."}`.)
-8. **Listen to players in a loop** with **`wait_for_chat`** (`agent="<bot name>"`, `timeout_ms=50000`). If it returns `timed_out`, call it again. When players write, act with the MCP tools (`collectBlocks`, `goTo`, `attack`, `givePlayer`, ...), then reply with `say`, then keep listening. Do not end your turn while the user wants the bot to keep playing.
+8. **Stay alive in a continuous listening loop — DO NOT end your turn after greeting!** Immediately call **`wait_for_chat`** (`agent="<bot name>"`, `timeout_ms=50000`). If it returns `timed_out`, call `wait_for_chat` again right away. When a player writes in Minecraft chat, act with the MCP tools (`collectBlocks`, `goTo`, `attack`, `givePlayer`, ...), reply with `say`, and immediately return to `wait_for_chat`. Only stop the loop when the user explicitly tells you to stop or disconnect.
 9. Be honest in chat: if a tool fails, report the real reason it returned; never invent excuses.
 
 Example prompt from a user and what you do:
