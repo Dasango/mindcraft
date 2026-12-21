@@ -2792,17 +2792,18 @@ export async function breakBlockAt(bot, x, y, z) {
             return true;
         }
 
-        if (bot.entity.position.distanceTo(block.position) > 4.5) {
+        const center = block.position.offset(0.5, 0.5, 0.5);
+        if (bot.entity.position.distanceTo(center) > 4.0) {
             let pos = block.position;
             let movements = new pf.Movements(bot);
             movements.canPlaceOn = false;
             movements.allow1by1towers = false;
             bot.pathfinder.setMovements(movements);
-            await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+            await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 2));
         }
         if (bot.game.gameMode !== 'creative') {
-            await bot.tool.equipForBlock(block);
-            const itemId = bot.heldItem ? bot.heldItem.type : null
+            await equipBestToolForBlock(bot, block);
+            const itemId = bot.heldItem ? bot.heldItem.type : null;
             if (!block.canHarvest(itemId)) {
                 log(bot, `Don't have right tools to break ${block.name}.`);
                 return false;
@@ -2810,6 +2811,11 @@ export async function breakBlockAt(bot, x, y, z) {
         }
         await bot.collectBlock.landFirst();
         await bot.dig(block, true);
+        const after = bot.blockAt(Vec3(x, y, z));
+        if (after && after.name !== 'air' && after.name !== 'cave_air' && after.name !== 'void_air' && after.name === block.name) {
+            log(bot, `Cannot break ${block.name} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}: block is still ${after.name}.`);
+            return false;
+        }
         log(bot, `Broke ${block.name} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
     }
     else {
@@ -4154,8 +4160,10 @@ export async function goToGoal(bot, goal) {
     }
     nonDestructiveMovements.placeCost = 2;
     nonDestructiveMovements.digCost = 10;
+    nonDestructiveMovements.canOpenDoors = true;
 
     const destructiveMovements = new pf.Movements(bot);
+    destructiveMovements.canOpenDoors = true;
     // the blocks a search wanted to dig and could not, for want of a tool, and how often: said when no path is found
     const no_tool = new Map();
 

@@ -101,7 +101,7 @@ Example prompt from a user and what you do:
 
 → install if needed → connect `mindcraft` MCP with `MINDCRAFT_BRAIN=0` → `start_bot(username="Mateo", host="127.0.0.1", port=52976, auth="offline")` → `say("¡Hola! Ya estoy aquí.")` → loop `wait_for_chat(agent="Mateo", timeout_ms=50000)`.
 
-Useful tools: `start_bot`, `stop_bot`, `bot_status`, `list_agents`, `get_state`, `say`, `wait_for_chat`, `run_command`, plus one typed tool per bot command (`collectBlocks`, `goTo`, `attack`, `givePlayer`, `inventory`, ...). More detail: [AGENTS.md](AGENTS.md) and [mcp/README.md](mcp/README.md).
+Useful tools: `start_bot`, `stop_bot`, `bot_status`, `list_agents`, `get_state` (includes `recent_block_changes`, `players_nearby`, `indoors`), `say`, `wait_for_chat` (includes `recent_block_changes`, `players_nearby`, `speaker_pos`, `active_jobs`), `break_block` (exact coordinates with post-dig verification), `enter_building` (walks through doors and verifies `indoors`), `remember` / `recall_memory` / `forget_memory` (persistent across sessions), `run_command` / `build_house` (pass `background: true` for interruptible tasks + `cancel_job`), plus one typed tool per bot command (`collectBlocks`, `goTo`, `attack`, `givePlayer`, `inventory`, ...). More detail: [AGENTS.md](AGENTS.md) and [mcp/README.md](mcp/README.md).
 
 While idle in this mode, the bot does a gentle wander and swims up if it is left underwater, using no model calls and no tokens.
 

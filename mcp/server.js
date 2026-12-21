@@ -17,7 +17,8 @@ import { pathToFileURL } from 'url';
 import { MindServerBridge } from './bridge.js';
 import { brainFromEnv } from './brain.js';
 import { commandsToToolSchemas } from './schema.js';
-import { resolveServerMode, describeServerCapabilities, IdleReflexLoop, resolveReflexConfig } from './dist/index.js';
+import { resolveServerMode, describeServerCapabilities, IdleReflexLoop, resolveReflexConfig, MemoryManager } from './dist/index.js';
+import { defaultMemoryKey } from './dist/brain/thinking.js';
 
 const text = (value) => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) });
 const ok = (data) => (data && typeof data === 'object' ? { content: [text(data)], structuredContent: data } : { content: [text(data)] });
@@ -37,6 +38,18 @@ export function createServer(bridge, { brain = null, reflex = null } = {}) {
     const server = new McpServer({ name: 'mindcraft-mcp', version: '0.1.0' });
     const registered = new Set();
     let dynamic_registered = false;
+    const memories = new Map();
+    const memoryFor = (agent) => {
+        const name = agent ?? bridge.defaultAgentName() ?? 'default';
+        const k = String(name).toLowerCase();
+        let m = memories.get(k);
+        if (!m) {
+            const dataDir = bridge.store?.dir ? path.dirname(bridge.store.dir) : path.join(path.dirname(path.resolve(process.argv[1] ?? 'mcp/server.js')), 'data');
+            m = new MemoryManager({ bot: name, dataDir });
+            memories.set(k, m);
+        }
+        return { name, memory: m };
+    };
 
     // (zero-LLM idle reflexes) every tool call tells the reflex loop the agent is driving the bot, so a
     // running idle wander yields and the idle clock restarts. Read-only/listening tools are ignored by the loop.
@@ -330,18 +343,116 @@ export function createServer(bridge, { brain = null, reflex = null } = {}) {
     });
 
     register('build_house', {
-        description: 'Build a small wooden house (5x5, door, crafting table, furnace) BLOCK BY BLOCK like a player: gathers wood, crafts, places each block by hand and reads it back. No cheats, no /fill. Slow (minutes). Returns an honest report: placed / verified / missing.',
+        description: 'Build a small wooden house (5x5, door, crafting table, furnace) BLOCK BY BLOCK like a player: gathers wood, crafts, places each block by hand and reads it back. No cheats, no /fill. Pass background:true to run asynchronously so wait_for_chat can stay responsive and cancel_job can interrupt it.',
         inputSchema: {
             agent: agentParam,
             player: z.string().optional().describe('Build next to this player (3 blocks east). Default: next to the bot.'),
             wood: z.enum(['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry']).optional(),
             furnace: z.boolean().optional(),
+            background: z.boolean().optional().describe('Run in background and return job id immediately so chat remains interruptible.'),
         },
         annotations: { openWorldHint: true, destructiveHint: true },
     }, async (args) => {
-        const { agent, ...opts } = args ?? {};
+        const { agent, background, ...opts } = args ?? {};
+        if (background) {
+            const job = bridge.startBuildHouseJob(agent, opts);
+            return job.error ? err(job.error) : ok(job);
+        }
         const res = await bridge.buildHouse(agent, opts);
         return res.error ? err(res.error) : ok(res);
+    });
+
+    register('cancel_job', {
+        description: 'Cancel a running background job by id or for an agent, and send stop to the bot.',
+        inputSchema: {
+            id: z.string().optional(),
+            agent: agentParam,
+        },
+        annotations: { destructiveHint: true },
+    }, async ({ id, agent }) => ok(await bridge.cancelJob({ id, agent })));
+
+    register('break_block', {
+        description: 'Break the exact block at integer coordinates (x, y, z) using the best tool in inventory, then verify the block actually broke.',
+        inputSchema: {
+            agent: agentParam,
+            x: z.number().int(),
+            y: z.number().int(),
+            z: z.number().int(),
+            timeout_ms: z.number().int().positive().optional(),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async ({ agent, x, y, z, timeout_ms }) => {
+        const res = await bridge.breakBlock(agent, x, y, z, timeout_ms ?? 30000);
+        return res.error && !res.broken ? ok(res) : ok(res);
+    });
+
+    register('enter_building', {
+        description: 'Walk through doors to an interior coordinate (x, y, z) with closeness 0 and verify indoors status and final distance honestly.',
+        inputSchema: {
+            agent: agentParam,
+            x: z.number().int(),
+            y: z.number().int(),
+            z: z.number().int(),
+            timeout_ms: z.number().int().positive().optional(),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, x, y, z, timeout_ms }) => {
+        const res = await bridge.enterBuilding(agent, x, y, z, timeout_ms ?? 30000);
+        return res.error && !res.entered ? err(res.error) : ok(res);
+    });
+
+    register('remember', {
+        description: 'Persist a durable memory (place, rule, player fact, goal, completed_deed) for a bot across sessions and harnesses.',
+        inputSchema: {
+            agent: agentParam,
+            category: z.enum(['player', 'place', 'rule', 'goal', 'completed_deed']),
+            fact: z.string().min(1),
+            key: z.string().optional(),
+            coords: z.tuple([z.number(), z.number(), z.number()]).optional(),
+            importance: z.enum(['core', 'minor']).optional(),
+        },
+        annotations: {},
+    }, async ({ agent, category, fact, key, coords, importance }) => {
+        const { name, memory } = memoryFor(agent);
+        const coordText = coords ? ' [' + coords.map(v => Math.round(v)).join(',') + ']' : '';
+        const textVal = (String(fact).trim() + coordText).slice(0, 200);
+        const k = (key && key.trim()) ? key.trim() : defaultMemoryKey(category, textVal);
+        const res = memory.semantic.write(category, k, textVal, { importance: importance ?? 'core' });
+        return res.ok ? ok({ agent: name, saved: res.fact }) : err(res.error ?? 'failed to save memory');
+    });
+
+    register('recall_memory', {
+        description: 'Retrieve persisted durable memories for a bot by optional query and/or category.',
+        inputSchema: {
+            agent: agentParam,
+            query: z.string().optional(),
+            category: z.enum(['player', 'place', 'rule', 'goal', 'completed_deed']).optional(),
+            limit: z.number().int().positive().max(25).optional(),
+        },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, query, category, limit }) => {
+        const { name, memory } = memoryFor(agent);
+        const k = limit ?? 8;
+        const cats = category ? [category] : undefined;
+        const facts = query && query.trim()
+            ? memory.semantic.retrieveTopK(query.trim(), { k, ...(cats ? { categories: cats } : {}) })
+            : memory.semantic.all().filter(f => !category || f.category === category).slice(-k);
+        return ok({ agent: name, facts });
+    });
+
+    register('forget_memory', {
+        description: 'Delete a persisted memory entry by key or id.',
+        inputSchema: {
+            agent: agentParam,
+            key: z.string().optional(),
+            id: z.string().optional(),
+        },
+        annotations: { destructiveHint: true },
+    }, async ({ agent, key, id }) => {
+        if (!key && !id) return err('Provide key or id to forget.');
+        const { name, memory } = memoryFor(agent);
+        const res = memory.semantic.apply({ op: 'forget', ...(key ? { key } : {}), ...(id ? { id } : {}) });
+        return res.ok ? ok({ agent: name, forgotten: true, key: key ?? null, id: id ?? null }) : err(res.error ?? 'memory not found');
     });
 
     register('fill_blocks_safe', {
@@ -487,9 +598,13 @@ export function createServer(bridge, { brain = null, reflex = null } = {}) {
             name: z.string().min(1).describe('Command name without "!", e.g. "collectBlocks".'),
             params: z.record(z.string(), z.unknown()).optional().describe('Command params by name, e.g. {"type": "oak_log", "num": 10} for collectBlocks.'),
             timeout_ms: z.number().int().nonnegative().optional().describe('Max wait in ms (default 55000, under typical MCP host request timeouts; 0 waits indefinitely and the host may time out first). The action keeps running in game after a timeout — follow up with bot_status/get_state.'),
+            background: z.boolean().optional().describe('Run asynchronously and return job id immediately so chat remains interruptible.'),
         },
         annotations: { openWorldHint: true },
-    }, async ({ agent, name, params, timeout_ms }) => {
+    }, async ({ agent, name, params, timeout_ms, background }) => {
+        if (background) {
+            return ok(bridge.startJob(agent, name, params ?? {}, timeout_ms === undefined ? {} : { timeout_ms }));
+        }
         const res = await bridge.runCommand(agent, name, params ?? {}, timeout_ms === undefined ? {} : { timeout_ms });
         return res.error ? err(res.error) : ok({ result: res.result });
     });

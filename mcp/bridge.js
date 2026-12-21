@@ -377,7 +377,14 @@ export class MindServerBridge {
         const deadline = Date.now() + wait_ms;
         while (Date.now() < deadline) {
             const state = this.states[name];
-            if (state && !state.error) return state;
+            if (state && !state.error) {
+                return {
+                    ...state,
+                    recent_block_changes: this.block_changes?.recentStructured?.(name) ?? [],
+                    players_nearby: state.nearby?.playerPositions ?? [],
+                    indoors: Boolean(state.surroundings?.indoors),
+                };
+            }
             await sleep(120);
         }
         return { error: `No state has arrived for ${name} yet. Is it in game? Call bot_status to check.` };
@@ -676,7 +683,21 @@ export class MindServerBridge {
             found = pick();
         }
         for (const i of found) i.read = true;
-        return { messages: found, timed_out: found.length === 0 };
+        const targetAgent = agent_name ?? found[found.length - 1]?.agent ?? this.defaultAgentName();
+        const players_nearby = targetAgent ? (this.states[targetAgent]?.nearby?.playerPositions ?? []) : [];
+        const lastFrom = found.length ? found[found.length - 1].from : null;
+        const speaker_pos = lastFrom ? (players_nearby.find(p => p.name === lastFrom) ?? null) : null;
+        const active_jobs = [...this.jobs.values()]
+            .filter(j => j.status === 'running' && (!targetAgent || j.agent === targetAgent))
+            .map(j => ({ id: j.id, name: j.name, status: j.status, started_at: j.started_at }));
+        return {
+            messages: found,
+            timed_out: found.length === 0,
+            recent_block_changes: targetAgent ? (this.block_changes?.recentStructured?.(targetAgent) ?? []) : [],
+            players_nearby,
+            speaker_pos,
+            active_jobs,
+        };
     }
 
     getInbox(agent_name, { unread_only = false, include_noise = false } = {}) {
@@ -723,6 +744,61 @@ export class MindServerBridge {
 
     jobStatus(id) { const job = this.jobs.get(id); return job ? { ...job } : { error: `No job "${id}".` }; }
     listJobs(agent_name) { return { jobs: [...this.jobs.values()].filter(j => !agent_name || j.agent === agent_name).map(j => ({ ...j })) }; }
+
+    async cancelJob({ id, agent } = {}) {
+        const targets = [];
+        for (const job of this.jobs.values()) {
+            if (job.status !== 'running') continue;
+            if (id && job.id !== id) continue;
+            if (agent && job.agent !== agent) continue;
+            job.status = 'cancelled';
+            job.outcome = 'cancelled';
+            job.ended_at = new Date().toISOString();
+            targets.push(job);
+        }
+        const agents = new Set(targets.map(j => j.agent).filter(Boolean));
+        if (!agents.size && agent) agents.add(agent);
+        for (const a of agents) {
+            try { await this.runCommand(a, 'stop', {}, { timeout_ms: 8000 }); } catch {}
+        }
+        return { cancelled: targets.map(j => ({ id: j.id, agent: j.agent, name: j.name })), count: targets.length };
+    }
+
+    startBuildHouseJob(agent_name, opts = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { error: 'No agent. Call start_bot first.' };
+        return this._customJob(agent, 'build_house', opts, (job) =>
+            buildHouseByHand(this, agent, { ...opts, isCancelled: () => job.status === 'cancelled' })
+        );
+    }
+
+    async breakBlock(agent_name, x, y, z, timeout_ms = 30000) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { broken: false, error: 'No agent. Call start_bot first.' };
+        const ix = Math.floor(Number(x)), iy = Math.floor(Number(y)), iz = Math.floor(Number(z));
+        const beforeRes = await this.runCommand(agent, 'blockAt', { x: ix, y: iy, z: iz }, { timeout_ms: 8000 });
+        const block_before = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(beforeRes.result ?? ''))?.[1] ?? null;
+        const digRes = await this.runCommand(agent, 'placeBlockAt', { type: 'air', x: ix, y: iy, z: iz }, { timeout_ms });
+        const afterRes = await this.runCommand(agent, 'blockAt', { x: ix, y: iy, z: iz }, { timeout_ms: 8000 });
+        const block_after = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(afterRes.result ?? ''))?.[1] ?? null;
+        const isAir = (b) => b === 'air' || b === 'cave_air' || b === 'void_air';
+        const broken = !digRes.error && (block_after !== null ? (isAir(block_after) || (block_before !== null && block_after !== block_before)) : /Broke \w+ at/i.test(String(digRes.result ?? '')));
+        return { broken, pos: [ix, iy, iz], block_before, block_after, output: digRes.result ?? null, error: digRes.error ?? (broken ? null : 'block was not broken') };
+    }
+
+    async enterBuilding(agent_name, x, y, z, timeout_ms = 30000) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { entered: false, error: 'No agent. Call start_bot first.' };
+        const ix = Math.floor(Number(x)), iy = Math.floor(Number(y)), iz = Math.floor(Number(z));
+        const moveRes = await this.runCommand(agent, 'goTo', { target: { block_loc: [ix, iy, iz] }, closeness: 0 }, { timeout_ms });
+        const st = await this.getState(agent, 1500);
+        const p = st && !st.error ? st.gameplay?.position : null;
+        const pos = p ? [Number(p.x.toFixed(1)), Number(p.y.toFixed(1)), Number(p.z.toFixed(1))] : null;
+        const distance = p ? Number(Math.hypot(p.x - ix, p.z - iz).toFixed(2)) : null;
+        const indoors = Boolean(st && !st.error && (st.indoors || st.surroundings?.indoors));
+        const entered = !moveRes.error && indoors && distance !== null && distance <= 2.5;
+        return { entered, indoors, pos, target: [ix, iy, iz], distance, output: moveRes.result ?? null, error: moveRes.error ?? null };
+    }
 
     /** Launch several commands truly at once: every emit happens before any await. */
     runParallel(items) {

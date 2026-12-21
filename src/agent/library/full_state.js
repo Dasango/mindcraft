@@ -199,7 +199,21 @@ export function getFullState(agent) {
             below,
             legs,
             head,
-            firstBlockAboveHead: getFirstBlockAboveHead(bot, null, 32)
+            firstBlockAboveHead: getFirstBlockAboveHead(bot, null, 32),
+            indoors: (() => {
+                const roof = getFirstBlockAboveHead(bot, null, 12);
+                if (!roof || roof === 'None' || /_leaves$/.test(roof)) return false;
+                const f = bot.entity.position.floored();
+                const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+                let walls = 0;
+                for (const [dx, dz] of dirs) {
+                    for (let d = 1; d <= 6; d++) {
+                        const b = bot.blockAt(f.offset(dx * d, 1, dz * d));
+                        if (b && b.boundingBox === 'block' && !/_leaves$/.test(b.name)) { walls++; break; }
+                    }
+                }
+                return walls >= 2;
+            })()
         },
         inventory: {
             counts: getInventoryCounts(bot),
@@ -216,6 +230,16 @@ export function getFullState(agent) {
         },
         nearby: {
             humanPlayers: players,
+            playerPositions: players.map(p => {
+                const ent = bot.players?.[p]?.entity;
+                if (!ent?.position) return null;
+                const ep = ent.position;
+                return {
+                    name: p,
+                    pos: [Math.round(ep.x), Math.round(ep.y), Math.round(ep.z)],
+                    distance: Number(ep.distanceTo(bot.entity.position).toFixed(1)),
+                };
+            }).filter(Boolean),
             creativePlayers: players.filter(p => bot.players?.[p]?.gamemode === 1),
             botPlayers: bots,
             entityTypes: getNearbyEntityTypes(bot).filter(t => t !== 'player' && t !== 'item'),
