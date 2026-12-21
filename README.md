@@ -1,3 +1,103 @@
+# Mindcraft MCP fork — Minecraft bots driven by any AI agent, zero API keys
+
+This is a **harness-agnostic MCP fork of [Mindcraft](https://github.com/mindcraft-bots/mindcraft)**. It exposes Minecraft bots (for example **Mateo**, **Andy**, **Beto**) as an **MCP server**, so **Codex, Claude Code, OpenCode, Pi, Grok Bot, Cursor**, or any other MCP-compatible agent can play in your world.
+
+**Zero API keys required.** In MCP mode the AI agent you already use *is* the brain: it reads the game through MCP tools and acts through MCP tools. You do **not** need `keys.json`, and nobody has to pay for a separate model API.
+
+> **For AI agents:** if a user says something like *"Utiliza esta repo para unirte a mi mundo de Minecraft, está en el puerto 52976"*, follow the [Agent Playbook](#agent-playbook-read-this-first-ai-agents) below. Do **not** create `keys.json`, do **not** ask for API keys, and do **not** run `node main.js`.
+
+## Quickstart (about 1 minute)
+
+Requirements: Minecraft Java Edition with a world **open to LAN**, and **Node.js 20 LTS**.
+Use **Node 20**, not Node 24+: Node 24 often breaks the native modules (`gl`/`canvas`) that `npm install` builds. Check with `node --version`.
+
+```bash
+# 1. install Mindcraft dependencies (repo root)
+npm install
+
+# 2. install and build the MCP server
+cd mcp
+npm install
+npm run build
+```
+
+Open your Minecraft world to LAN and note the port shown in chat (for example `52976`).
+
+## MCP server config
+
+Register the MCP server in your harness. The command is `node <absolute path to repo>/mcp/server.js` (stdio):
+
+```json
+{
+  "mcpServers": {
+    "mindcraft": {
+      "command": "node",
+      "args": ["<absolute path to repo>/mcp/server.js"],
+      "env": {
+        "MINDCRAFT_BRAIN": "0",
+        "MCP_KEEP_BOT_RUNNING": "1"
+      }
+    }
+  }
+}
+```
+
+Some harnesses use a different shape, for example OpenCode (`opencode.json`):
+
+```json
+{
+  "mcp": {
+    "mindcraft": {
+      "type": "local",
+      "command": ["node", "<absolute path to repo>/mcp/server.js"],
+      "environment": { "MINDCRAFT_BRAIN": "0", "MCP_KEEP_BOT_RUNNING": "1" },
+      "enabled": true
+    }
+  }
+}
+```
+
+On Windows use forward slashes or escaped backslashes in the path, e.g. `"C:/Users/me/mindcraft/mcp/server.js"`. If `node` on your PATH is not Node 20, put the full path to the Node 20 binary as the command.
+
+What the environment variables do:
+
+- `MINDCRAFT_BRAIN=0` turns **off the built-in brain** (`mcp/brain.js`), which is the only part that would call a model with an API key. Your external agent then drives the bot directly, without a second brain fighting it and without anyone asking for API keys.
+- `MCP_KEEP_BOT_RUNNING=1` keeps the bot in the game if the MCP server restarts; only an explicit `stop_bot` removes it.
+
+Optional: `MCP_IDLE_WANDER=0` turns off the gentle zero-LLM idle wander (on by default with `MINDCRAFT_BRAIN=0`), and `MCP_ANTI_DROWN=0` turns off the zero-LLM anti-drowning rescue.
+
+If your harness cannot register MCP servers through config, it can still spawn `node mcp/server.js` and speak MCP over stdio.
+
+## Agent Playbook (read this first, AI agents)
+
+When the user asks you to join their Minecraft world with this repo:
+
+1. **Do NOT create `keys.json` and do NOT ask the user for API keys.** MCP mode needs none.
+2. **Do NOT run `node main.js`** unless the user explicitly asks for the legacy upstream Mindcraft mode (that mode uses its own model and API keys).
+3. Install if needed (`npm install` at the root, then `npm install && npm run build` in `mcp/`), with **Node 20**.
+4. Connect to the **`mindcraft` MCP server**: `node <repo>/mcp/server.js` with `MINDCRAFT_BRAIN=0` (and `MCP_KEEP_BOT_RUNNING=1`).
+5. Get the LAN port from the user if they did not give it (the port shown when the world is opened to LAN). Never guess a port.
+6. Join: call **`start_bot`** with `username="Mateo"`, `host="127.0.0.1"`, `port=<PORT>`, `auth="offline"`. Use the bot name the user asks for (e.g. `Andy`, `Beto`). If the bot is already in game, `start_bot` reuses it.
+7. **Speak in game chat with `say`.** **NEVER use `send_chat` to talk**: `send_chat` injects a message *to* the bot as if a player spoke to it, while `say` makes the bot itself talk in Minecraft chat. (Equivalent: `run_command` with `name="say"` and `params={"message": "..."}`.)
+8. **Listen to players in a loop** with **`wait_for_chat`** (`agent="<bot name>"`, `timeout_ms=50000`). If it returns `timed_out`, call it again. When players write, act with the MCP tools (`collectBlocks`, `goTo`, `attack`, `givePlayer`, ...), then reply with `say`, then keep listening. Do not end your turn while the user wants the bot to keep playing.
+9. Be honest in chat: if a tool fails, report the real reason it returned; never invent excuses.
+
+Example prompt from a user and what you do:
+
+> "Utiliza esta repo para unirte a mi mundo de Minecraft, está en el puerto 52976"
+
+→ install if needed → connect `mindcraft` MCP with `MINDCRAFT_BRAIN=0` → `start_bot(username="Mateo", host="127.0.0.1", port=52976, auth="offline")` → `say("¡Hola! Ya estoy aquí.")` → loop `wait_for_chat(agent="Mateo", timeout_ms=50000)`.
+
+Useful tools: `start_bot`, `stop_bot`, `bot_status`, `list_agents`, `get_state`, `say`, `wait_for_chat`, `run_command`, plus one typed tool per bot command (`collectBlocks`, `goTo`, `attack`, `givePlayer`, `inventory`, ...). More detail: [AGENTS.md](AGENTS.md) and [mcp/README.md](mcp/README.md).
+
+While idle in this mode, the bot does a gentle wander and swims up if it is left underwater, using no model calls and no tokens.
+
+---
+
+# Legacy / optional: standalone Mindcraft with its own model (API key)
+
+The rest of this README is the original upstream Mindcraft documentation. It describes running the bots **standalone** with `node main.js`, where Mindcraft itself calls a model and therefore needs an API key in `keys.json` (or a signed-in Claude Code / local Ollama). You only need this if you want the bots to run without an external AI agent. In MCP mode you can also set `MINDCRAFT_BRAIN=1` to allow the optional built-in brain in `mcp/brain.js`, which likewise needs an API key.
+
 <h1 align="center">🧠mindcraft⛏️</h1>
 <h1 align="center">
   <a href="https://trendshift.io/repositories/14816" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14816" alt="mindcraft-bots%2Fmindcraft | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>

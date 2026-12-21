@@ -1,5 +1,20 @@
 # AGENTS.md — MindCraft MCP Guide for AI Agents
 
+## Quick launch for AI agents (zero API keys, any harness)
+
+If the user asks you to join their Minecraft world with this repo (e.g. *"Utiliza esta repo para unirte a mi mundo de Minecraft, está en el puerto 52976"*):
+
+1. **Never create `keys.json` and never ask for API keys.** MCP mode needs none: the external agent (Codex, Claude Code, OpenCode, Pi, Grok Bot, Cursor, ...) is the brain.
+2. **Do not run `node main.js`** unless the user explicitly wants legacy standalone Mindcraft.
+3. Setup if needed, with **Node 20 LTS** (not Node 24): `npm install` at the root, then `cd mcp && npm install && npm run build`.
+4. Connect the **`mindcraft`** MCP server: `node <repo>/mcp/server.js` with env `MINDCRAFT_BRAIN=0` (built-in API-key brain off, so the external agent drives the bot alone) and `MCP_KEEP_BOT_RUNNING=1`.
+5. `start_bot` with `username="Mateo"` (or the requested name, e.g. `Andy`, `Beto`), `host="127.0.0.1"`, `port=<PORT>`, `auth="offline"`.
+6. Talk in game chat with **`say`**. **Never `send_chat`** to talk: `send_chat` sends a message *to* the bot as if a player spoke to it; `say` makes the bot speak in Minecraft chat.
+7. Listen in a loop with **`wait_for_chat`** (`agent`, `timeout_ms=50000`); act with MCP tools, reply with `say`, repeat.
+
+With `MINDCRAFT_BRAIN=0` the server runs zero-LLM idle reflexes (gentle idle wander after ~20 s idle, anti-drowning rescue when left underwater). `MCP_IDLE_WANDER=0` / `MCP_ANTI_DROWN=0` turn them off.
+
+
 ## Table of Contents
 
 - [Project overview](#project-overview)
@@ -71,6 +86,7 @@ Also: `package.json` (scripts/dependencies), `README.md` (setup and host config)
 - **T41** — `src/agent/library/full_state.js`: fast palette-based nearby notable-blocks scan with short cache (replaces costly per-tick block scan). `src/utils/mcdata.js`: position-packet throttle keeps the newest position/look instead of dropping packets.
 - **T48** — `src/agent/agent.js`: prints `<bot> game-event player-died - : <message>` for other players' death messages (Mindcraft only logged the bot's own death), and a throttled `<bot> world-event block_placed|block_broken <name> <x>,<y>,<z>` line for placed/broken blocks within 8 blocks (max 5 lines/s, liquids/plants/leaves ignored), so `mcp/` can know who the bot killed and which block a player just put down, with no model calls.
 - **T46** — new `src/agent/library/surface_filter.js` (pure surface / underwater / line-of-sight filter) and `src/agent/library/skills.js`: `collectBlock` skips buried and underwater candidates and prefers visible ones when gathering surface materials (dirt, sand, gravel...), and logs "No visible surface <block> nearby." instead of digging down to buried blocks. Ores, logs and stone keep the old search.
+- **T46 (shoreline fix)** — `src/agent/library/surface_filter.js`: surface candidates are also rejected when water/lava/waterlogged touches any of their 6 orthogonal neighbours (shoreline/riverbank/riverbed), or when a horizontal neighbour is open with water above it (the bot would stand in water beside it); candidates deeper than the ground the bot stands on (`y < floor(bot.y) - 1`) are dropped when ground-level candidates exist, so it does not dig under itself. `skills.js` unchanged.
 
 ## Binding engineering rules
 
