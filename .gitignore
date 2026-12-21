@@ -32,4 +32,5 @@ scratch/
 bots/firehose*.jsonl
 sessions/
 mcp/TODOS.md
+mcp/REFACTOR_PLAN.md
 mcp/dist/
