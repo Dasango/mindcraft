@@ -1,6 +1,11 @@
-/** Public entry point of the typed MCP core (compiled to mcp/dist/). */
 export * from './types/index.js';
 export * from './schemas/brain.js';
+export * from './schemas/tools.js';
+export * from './store/index.js';
+export * from './world/index.js';
+export * from './combat/index.js';
+export * from './builder/index.js';
+export * from './live/index.js';
 export * from './memory/index.js';
 export * from './state/index.js';
 export * from './perception/index.js';

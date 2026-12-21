@@ -10,8 +10,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import { getCommandSpec, getCommand, buildCommand } from '../../../src/agent/commands/index.js';
 import { useVersion } from '../../../src/utils/mcdata.js';
-import { commandToolSchema, paramToZod, commandsToToolSchemas } from '../../schema.js';
-import { parseLanAddress, resolveStartInput, resolveBotNode, validateUsername, MindServerBridge } from '../../bridge.js';
+import { commandToolSchema, paramToZod, commandsToToolSchemas } from '../../dist/schemas/tools.js';
+import { parseLanAddress, resolveStartInput, resolveBotNode, validateUsername, MindServerBridge } from '../../dist/bridge/index.js';
 
 useVersion('1.21.1'); // block and item names are checked against the game data, as in commands.test.js
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planWoodenHouse, materialsFor, parseBlockAt, buildHouse, summarize } from '../../builder.js';
-import { compactCommands, VIRTUAL_COMMANDS, normalizeAction } from '../../brain.js';
+import { planWoodenHouse, materialsFor, parseBlockAt, buildHouse, summarize } from '../../dist/builder/index.js';
+import { compactCommands, VIRTUAL_COMMANDS, normalizeAction } from '../../dist/brain/index.js';
 
 test('plan: 5x5 house, door gap, roof, furniture, every block supported when placed in order', () => {
     const p = planWoodenHouse({ x: 10, y: 64, z: 20 }, { wood: 'spruce' });

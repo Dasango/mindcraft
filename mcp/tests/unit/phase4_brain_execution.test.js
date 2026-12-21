@@ -7,7 +7,7 @@ import {
     StepRunner, createMineflayerWorldProbe, rankBotSurfaceBlocks,
     MemoryManager, TaskStateMachine,
 } from '../../dist/index.js';
-import { Brain } from '../../brain.js';
+import { Brain } from '../../dist/brain/index.js';
 
 const fail = (error, reason = 'no_effect', retryable = true) => ({ ok: false, error, reason, retryable });
 const ok = () => ({ ok: true, error: null, reason: null, retryable: false });

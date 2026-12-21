@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Vec3 from 'vec3';
 import { dance, wander, glance, stepAhead } from '../../../src/agent/library/moves.js';
-import { Brain, compactCommands } from '../../brain.js';
+import { Brain, compactCommands } from '../../dist/brain/index.js';
 
 function fakeBot() {
     const bot = {

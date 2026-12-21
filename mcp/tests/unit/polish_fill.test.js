@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MindServerBridge } from '../../bridge.js';
+import { MindServerBridge } from '../../dist/bridge/index.js';
 
 function setup() {
     const sent = [];

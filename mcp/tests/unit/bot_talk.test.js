@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain } from '../../brain.js';
+import { Brain } from '../../dist/brain/index.js';
 
 function brain() {
     const bridge = { chat_listeners: [], event_listeners: [], agents: [{ name: 'andy', in_game: true }, { name: 'beto', in_game: true }],

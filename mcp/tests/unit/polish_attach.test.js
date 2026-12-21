@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, appendFileSync, mkdirSync } from 'fs';
 import os from 'os';
 import path from 'path';
-import { takeLease } from '../../brain.js';
-import { MindServerBridge } from '../../bridge.js';
+import { takeLease } from '../../dist/brain/index.js';
+import { MindServerBridge } from '../../dist/bridge/index.js';
 
 test('T19 only one brain holds the lease; it passes on when the holder goes quiet', () => {
     const f = path.join(mkdtempSync(path.join(os.tmpdir(), 'lease-')), 'brain-lease.json');

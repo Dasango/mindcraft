@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain } from '../../brain.js';
+import { Brain } from '../../dist/brain/index.js';
 
 test('T15 cowardice only while idle: off as soon as an order action fires, back on after idle', async () => {
     const calls = [];

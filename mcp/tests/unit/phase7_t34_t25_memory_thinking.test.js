@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Brain } from '../../brain.js';
+import { Brain } from '../../dist/brain/index.js';
 
 const SPEC = [
     { name: 'goTo', params: [{ name: 'target', type: 'Target', accepts: ['player', 'block_loc'] }, { name: 'closeness', type: 'float', optional: true }] },

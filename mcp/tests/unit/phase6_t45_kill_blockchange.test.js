@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain } from '../../brain.js';
-import { parseDeathMessage, parsePlayerDeathLine } from '../../live.js';
+import { Brain } from '../../dist/brain/index.js';
+import { parseDeathMessage, parsePlayerDeathLine } from '../../dist/live/index.js';
 import {
     miningFailureCode, miningSucceeded,
     parseBlockChangeLine, RecentBlockChanges, recentBlockChangesData,
-} from '../../world_events.js';
+} from '../../dist/world/index.js';
 
 const SPEC = [
     { name: 'collectBlocks', params: [{ name: 'type', type: 'BlockName' }, { name: 'num', type: 'int' }] },

@@ -1,10 +1,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain, clampToDomain, compactCommands, normalizeAction, validateCraftAction } from '../../brain.js';
-import { sanitizeCommandParams } from '../../bridge.js';
-import { inventoryPickupDelta } from '../../live.js';
-import { buildHouse } from '../../builder.js';
+import { Brain, clampToDomain, compactCommands, normalizeAction, validateCraftAction } from '../../dist/brain/index.js';
+import { sanitizeCommandParams } from '../../dist/bridge/index.js';
+import { inventoryPickupDelta } from '../../dist/live/index.js';
+import { buildHouse } from '../../dist/builder/index.js';
 import { equipBestToolForBlock } from '../../../src/agent/library/skills.js';
 
 const SPEC = [

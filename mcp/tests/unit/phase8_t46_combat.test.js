@@ -2,10 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterSurfaceBlocks, isBuried, isUnderwater, noVisibleSurfaceMessage, usesSurfaceFilter } from '../../../src/agent/library/surface_filter.js';
-import { bestWeaponInInventory, combatPrep, droppedGearLine, shouldKeepFighting } from '../../combat_helpers.js';
+import { bestWeaponInInventory, combatPrep, droppedGearLine, shouldKeepFighting } from '../../dist/combat/index.js';
 import { inventoryFirstSkip } from '../../dist/index.js';
-import { miningFailureCode } from '../../world_events.js';
-import { Brain } from '../../brain.js';
+import { miningFailureCode } from '../../dist/world/index.js';
+import { Brain } from '../../dist/brain/index.js';
 
 // fake world: map "x,y,z" -> block name (default stone = solid)
 function fakeBot(blocks, botPos = { x: 0, y: 64, z: 0 }, see = null) {

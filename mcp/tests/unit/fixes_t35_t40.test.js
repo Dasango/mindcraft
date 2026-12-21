@@ -1,9 +1,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain, clampToDomain, normalizeAction } from '../../brain.js';
-import { sanitizeCommandParams } from '../../bridge.js';
-import { parseGameEventLine } from '../../live.js';
+import { Brain, clampToDomain, normalizeAction } from '../../dist/brain/index.js';
+import { sanitizeCommandParams } from '../../dist/bridge/index.js';
+import { parseGameEventLine } from '../../dist/live/index.js';
 import { attackEntity } from '../../../src/agent/library/skills.js';
 
 const SPEC = [

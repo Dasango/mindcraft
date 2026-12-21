@@ -1,7 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain, restoreBrainMemory } from '../../brain.js';
+import { Brain, restoreBrainMemory } from '../../dist/brain/index.js';
 
 const SPEC = [
     { name: 'goTo', params: [{ name: 'target', type: 'Target', accepts: ['player', 'block_loc'] }, { name: 'closeness', type: 'float', optional: true, domain: [0, null, '[)'] }] },

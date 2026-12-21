@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { explainDisconnect } from '../../live.js';
-import { MindServerBridge } from '../../bridge.js';
+import { explainDisconnect } from '../../dist/live/index.js';
+import { MindServerBridge } from '../../dist/bridge/index.js';
 
 test('T03 explainDisconnect turns raw reasons into readable sentences', () => {
     assert.match(explainDisconnect('[LoginGuard] Network Error: Connection timed out or was lost.').reason, /timed out/);

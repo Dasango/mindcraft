@@ -31,7 +31,7 @@ With `MINDCRAFT_BRAIN=0` the server runs zero-LLM idle reflexes (gentle idle wan
 
 MindCraft MCP is a **keyless MCP server** in `mcp/` that lets any MCP host agent (Claude Code, OpenCode, etc.) drive Minecraft bots through native, schema-validated tool calls. No model API keys are required for the MCP layer: the bot runs MindCraft's keyless `mock` model.
 
-The bot "brain" also lives in `mcp/` (`brain.js`): a persistent loop owned by the MCP server process. Every player message goes through a model — a fast reflex call fires the first action and replies in chat, then a planner refines and executes multi-step plans while the bot is already acting. `bridge.js` talks to the MindCraft MindServer over socket.io and spawns/tails the bot process (`main.js`) when needed.
+The optional built-in bot "brain" lives in `mcp/src/brain/`: a persistent loop owned by the MCP server process when enabled. `mcp/src/bridge/` talks to the MindCraft MindServer over socket.io and spawns/tails the bot process (`main.js`) when needed.
 
 Read only the section you need. The open TODO list is the local, git-ignored `mcp/TODOS.md`; the refactor design is `mcp/REFACTOR_PLAN.md`.
 
@@ -59,17 +59,22 @@ Read only the section you need. The open TODO list is the local, git-ignored `mc
 
 All paths relative to `mcp/`:
 
-- `server.js` — MCP stdio server: registers the lifecycle/brain/builder tools, maps MindCraft command specs to MCP tools, keeps stdout JSON-RPC-only, starts the brain loop.
-- `bridge.js` — Bridge to a running MindServer over socket.io: spawns/stops `node main.js` with the keyless mock model, tails bot logs, routes chat and game events, stores inbox/memory, owns async jobs and bot state.
-- `brain.js` — Persistent model-driven brain loop (reflex + planner + arrival/idle/event handling), memory context and model prompt rules; in-process owner of per-bot plans and reactions.
-- `builder.js` — Block-by-block wooden house builder: pure house plan/materials, gathers wood, crafts, places blocks by hand via `!placeBlockAt`, verifies each block and reports honestly.
-- `live.js` — Pure helpers for parsing bot logs (chat, game events), disconnect reasons, scanBlocks/surface profiles, health transitions and flee targeting.
-- `schema.js` — Converts MindCraft command specs into MCP tool definitions (Zod schemas with parameter domains and target fields).
-- `store.js` — Per-bot persistent JSON storage in `mcp/data/bots/<name>.json` (atomic writes, no in-memory cache).
-- `data/` — Runtime state and persisted bot data: `bots/<name>.json` (personality, task, memory, brain history), `running.json` (running bots for a second MCP instance), `brain-lease.json` (single active brain lease).
+- `server.js` — Minimal stdio entrypoint (12 lines) that imports and runs `dist/server/main.js` so host configs (`node mcp/server.js`) keep working without changes.
+- `src/server/` — MCP stdio server (`create.ts` registers lifecycle, memory, vision, builder, and dynamic MindCraft command tools; `main.ts` wires stdio, bridge, optional brain, and zero-LLM idle reflexes; `mode.ts` resolves `MINDCRAFT_BRAIN`).
+- `src/bridge/` — Bridge to a running MindServer over socket.io (`mindserver.ts`, `helpers.ts`, `config.ts`, `events.ts`, `reflex_loop.ts`): spawns/stops `node main.js` with the keyless mock model, tails bot logs, routes chat/game events, runs zero-LLM idle wander and anti-drowning reflexes, and owns async jobs and bot state.
+- `src/brain/` — Optional model-driven brain (`loop.ts`, `helpers.ts`, `prompts.ts`, `guardrails.ts`, `reflex.ts`, `planner.ts`, `thinking.ts`).
+- `src/builder/` — Block-by-block wooden house builder (`house.ts`): pure house plan/materials, gathers wood, crafts, places blocks by hand via `!placeBlockAt`, verifies each block and reports honestly.
+- `src/live/` — Pure helpers for parsing bot logs (chat, structured game/death events), disconnect reasons, scanBlocks/surface profiles, health transitions and flee targeting.
+- `src/world/` — Structured world/mining event parsers and rolling `RecentBlockChanges` buffer (`events.ts`).
+- `src/combat/` — Pure combat helpers (`helpers.ts`): best weapon selection, nearby dropped gear, and fight courage.
+- `src/schemas/` — Zod schemas for brain replies (`brain.ts`) and MindCraft command-to-MCP tool definitions (`tools.ts`).
+- `src/store/` — Per-bot persistent JSON storage in `mcp/data/bots/<name>.json` (`index.ts`, atomic writes, no in-memory cache).
+- `src/memory/`, `src/state/`, `src/perception/`, `src/execution/`, `src/types/` — Three-layer persistent memory, task state machine, honest error classification, block visibility & inventory-first perception, execution runner, and shared TypeScript types.
+- `dist/` — Compiled JavaScript output from `npm run build` (`tsc`).
+- `data/` — Runtime state and persisted bot data: `bots/<name>.json`, `bots/<name>.memory.json`, `running.json`, `brain-lease.json`.
 - `tests/` — `tests/unit/*.test.js` (Node test runner with fake sockets/worlds, no in-game proof) and `tests/agent/` (`client.js`, `mcp.tests.js`, `run.js` — MCP client integration tests).
 
-Also: `package.json` (scripts/dependencies), `README.md` (setup and host config), `TODOS.md` (local engineering roadmap, git-ignored).
+Also: `package.json` (scripts/dependencies), `tsconfig.json`, `scripts/run-tests.mjs`, `README.md` (setup and host config), `TODOS.md` (local engineering roadmap, git-ignored).
 
 ## Ledger of minimal src/ modifications
 

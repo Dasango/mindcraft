@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'fs';
 import os from 'os';
 import path from 'path';
-import { Brain, chatGate, restoreBrainMemory } from '../../brain.js';
-import { BotStore } from '../../store.js';
+import { Brain, chatGate, restoreBrainMemory } from '../../dist/brain/index.js';
+import { BotStore } from '../../dist/store/index.js';
 
 test('T10 chatGate drops junk, command echoes, repeats, cross-bot echoes and floods', () => {
     const r = [];

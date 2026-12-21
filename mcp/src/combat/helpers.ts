@@ -1,66 +1,76 @@
-// (T07a / T14 / T07c) Combat helpers for the live brain: best-weapon choice, nearby dropped gear, fight courage.
-// Pure functions, no I/O and no model calls.
-
-export const WEAPON_TIERS = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
-const KIND_RANK = { sword: 0, axe: 1 };
+export const WEAPON_TIERS = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'] as const;
+const KIND_RANK: Record<string, number> = { sword: 0, axe: 1 };
 
 export const WEAPON_RE = /^(netherite|diamond|iron|stone|golden|wooden)_(sword|axe)$/;
 export const GEAR_RE = /^(?:(?:netherite|diamond|iron|stone|golden|wooden|chainmail|leather)_(?:sword|axe|helmet|chestplate|leggings|boots)|bow|crossbow|shield|trident|mace)$/;
 
-function entries(inv) {
+export interface DroppedItem {
+    name: string;
+    pos?: [number, number, number] | null;
+    distance?: number;
+    [key: string]: unknown;
+}
+
+export interface DroppedItemWithDistance extends DroppedItem {
+    distance: number;
+}
+
+export type CombatPrepAction =
+    | { kind: 'equip'; item: string }
+    | { kind: 'pickup'; item: string; pos: [number, number, number] | null; distance: number }
+    | { kind: 'none' };
+
+type InvInput = Record<string, number> | Array<string | { name?: string; count?: number }> | null | undefined;
+type Pos3 = { x: number; y: number; z: number } | null | undefined;
+
+function entries(inv: InvInput): Array<{ name: string | undefined; count: number }> {
     if (!inv) return [];
     if (Array.isArray(inv)) return inv.map(i => typeof i === 'string' ? { name: i, count: 1 } : { name: i?.name, count: i?.count ?? 1 });
     return Object.entries(inv).map(([name, count]) => ({ name, count: Number(count) || 0 }));
 }
 
-/** Lower is better: tier first (netherite > ... > wooden), then sword before axe. */
-export function weaponScore(name) {
+export function weaponScore(name: unknown): number {
     const m = WEAPON_RE.exec(String(name ?? ''));
     if (!m) return Infinity;
-    return WEAPON_TIERS.indexOf(m[1]) * 2 + KIND_RANK[m[2]];
+    return WEAPON_TIERS.indexOf(m[1] as (typeof WEAPON_TIERS)[number]) * 2 + (KIND_RANK[m[2]!] ?? 0);
 }
 
-/** Best melee weapon in the inventory (counts object or item list), or null if bare-handed. */
-export function bestWeaponInInventory(inv) {
-    let best = null, bestScore = Infinity;
+export function bestWeaponInInventory(inv: InvInput): string | null {
+    let best: string | null = null;
+    let bestScore = Infinity;
     for (const e of entries(inv)) {
-        if (!(e.count > 0)) continue;
+        if (!(e.count > 0) || !e.name) continue;
         const s = weaponScore(e.name);
         if (s < bestScore) { best = e.name; bestScore = s; }
     }
     return best;
 }
 
-function dropDistance(it, botPos) {
+function dropDistance(it: DroppedItem | null | undefined, botPos: Pos3): number {
     if (typeof it?.distance === 'number') return it.distance;
     if (!botPos || !Array.isArray(it?.pos)) return 0;
-    const dx = it.pos[0] - botPos.x, dy = it.pos[1] - botPos.y, dz = it.pos[2] - botPos.z;
+    const dx = it.pos[0] - botPos.x;
+    const dy = it.pos[1] - botPos.y;
+    const dz = it.pos[2] - botPos.z;
     return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-/** Dropped weapons / armor within radius blocks, nearest first. */
-export function nearbyDroppedGear(dropped, botPos, radius = 8) {
+export function nearbyDroppedGear(dropped: DroppedItem[] | null | undefined, botPos: Pos3, radius = 8): DroppedItemWithDistance[] {
     return (dropped ?? [])
-        .filter(it => it && GEAR_RE.test(String(it.name ?? '')))
+        .filter((it): it is DroppedItem => !!it && GEAR_RE.test(String(it.name ?? '')))
         .map(it => ({ ...it, distance: dropDistance(it, botPos) }))
         .filter(it => it.distance <= radius)
         .sort((a, b) => a.distance - b.distance);
 }
 
-/** Best dropped melee weapon within radius, or null. */
-export function bestDroppedWeapon(dropped, botPos, radius = 8) {
-    const list = nearbyDroppedGear(dropped, botPos, radius).filter(it => WEAPON_RE.test(it.name))
+export function bestDroppedWeapon(dropped: DroppedItem[] | null | undefined, botPos: Pos3, radius = 8): DroppedItemWithDistance | null {
+    const list = nearbyDroppedGear(dropped, botPos, radius)
+        .filter(it => WEAPON_RE.test(it.name))
         .sort((a, b) => weaponScore(a.name) - weaponScore(b.name) || a.distance - b.distance);
     return list[0] ?? null;
 }
 
-/**
- * What to do before fighting.
- *  - inventory has a melee weapon -> equip the best one;
- *  - bare-handed and a weapon lies within ~8 blocks -> pick it up first (goTo its position);
- *  - otherwise fight as is.
- */
-export function combatPrep(inv, dropped, botPos, radius = 8) {
+export function combatPrep(inv: InvInput, dropped: DroppedItem[] | null | undefined, botPos: Pos3, radius = 8): CombatPrepAction {
     const best = bestWeaponInInventory(inv);
     if (best) return { kind: 'equip', item: best };
     const drop = bestDroppedWeapon(dropped, botPos, radius);
@@ -68,8 +78,7 @@ export function combatPrep(inv, dropped, botPos, radius = 8) {
     return { kind: 'none' };
 }
 
-/** Compact perception line, only when combat / threat is active. */
-export function droppedGearLine(inv, dropped, botPos, radius = 8) {
+export function droppedGearLine(inv: InvInput, dropped: DroppedItem[] | null | undefined, botPos: Pos3, radius = 8): string {
     const gear = nearbyDroppedGear(dropped, botPos, radius);
     if (!gear.length) return '';
     const best = bestWeaponInInventory(inv);
@@ -82,11 +91,7 @@ export function droppedGearLine(inv, dropped, botPos, radius = 8) {
 
 export const CRITICAL_HEALTH = 5;
 
-/**
- * T07c: during an ordered fight, keep fighting unless health is critical (<= 5, 2.5 hearts).
- * Returns true if the bot should keep fighting.
- */
-export function shouldKeepFighting(health, critical = CRITICAL_HEALTH) {
+export function shouldKeepFighting(health: unknown, critical = CRITICAL_HEALTH): boolean {
     const h = Number(health);
     if (!Number.isFinite(h)) return true;
     return h > critical;

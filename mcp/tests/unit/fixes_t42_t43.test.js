@@ -1,7 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Brain } from '../../brain.js';
+import { Brain } from '../../dist/brain/index.js';
 
 const SPEC = [
     { name: 'goTo', params: [

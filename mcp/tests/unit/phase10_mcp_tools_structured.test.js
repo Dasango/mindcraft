@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { MindServerBridge } from '../../bridge.js';
-import { createServer } from '../../server.js';
+import { MindServerBridge } from '../../dist/bridge/index.js';
+import { createServer } from '../../dist/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 

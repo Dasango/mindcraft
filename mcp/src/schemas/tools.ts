@@ -1,15 +1,35 @@
-// Turns a MindCraft command spec (getCommandSpec() in src/agent/commands/index.js) into
-// an MCP tool definition: a name, a description, and a Zod input schema per param.
-// The host model gets native, schema-validated tool calls; the bot still validates with
-// buildCommand on its side, so the human-readable errors there remain the last word.
-
 import { z } from 'zod';
-import { getCommand } from '../src/agent/commands/index.js';
-import { TARGET_FIELDS } from '../src/agent/commands/target.js';
+import { getCommand } from '../../../src/agent/commands/index.js';
+import { TARGET_FIELDS } from '../../../src/agent/commands/target.js';
 
-// bounds a param domain like [lo, hi] or [lo, hi, '[]'] the same way checkInInterval does:
-// '[)' (lo included, hi excluded) unless the endpoints say otherwise.
-function applyDomain(schema, domain) {
+export interface CommandParamSpec {
+    name: string;
+    type: string;
+    description?: string;
+    optional?: boolean;
+    domain?: [number | null, number | null, string?];
+    accepts?: string[];
+}
+
+export interface CommandSpecEntry {
+    name: string;
+    description?: string;
+    action?: boolean;
+    params?: CommandParamSpec[];
+}
+
+export interface CommandToolSchemaResult {
+    name: string;
+    description: string;
+    inputSchema: Record<string, z.ZodTypeAny>;
+    annotations: {
+        readOnlyHint: boolean;
+        destructiveHint: boolean;
+        openWorldHint: boolean;
+    };
+}
+
+function applyDomain(schema: z.ZodNumber, domain?: [number | null, number | null, string?]): z.ZodNumber {
     if (!domain) return schema;
     const [lo, hi, endpoints = '[)'] = domain;
     let out = schema;
@@ -20,7 +40,7 @@ function applyDomain(schema, domain) {
     return out;
 }
 
-const TARGET_FIELD_SCHEMAS = {
+const TARGET_FIELD_SCHEMAS: Record<string, () => z.ZodTypeAny> = {
     entity_type: () => z.string().min(1),
     entity_id: () => z.number().int().positive(),
     player: () => z.string().min(1),
@@ -28,7 +48,7 @@ const TARGET_FIELD_SCHEMAS = {
     block_loc: () => z.tuple([z.number().int(), z.number().int(), z.number().int()]),
 };
 
-const TARGET_FIELD_DOCS = {
+const TARGET_FIELD_DOCS: Record<string, string> = {
     entity_type: 'the nearest entity of that type, like {"entity_type": "zombie"}',
     entity_id: 'one entity by the id the entities command lists, like {"entity_id": 4312}',
     player: 'a player or bot by name, like {"player": "bob"}',
@@ -36,18 +56,20 @@ const TARGET_FIELD_DOCS = {
     block_loc: 'the block at a position, like {"block_loc": [1, 64, -3]}',
 };
 
-function targetToZod(param) {
-    const accepts = (param.accepts?.length ? param.accepts : TARGET_FIELDS)
+function targetToZod(param: CommandParamSpec): z.ZodTypeAny {
+    const accepts = (param.accepts?.length ? param.accepts : [...TARGET_FIELDS])
         .filter(field => field in TARGET_FIELD_SCHEMAS);
     const variants = accepts.map(field =>
-        z.object({ [field]: TARGET_FIELD_SCHEMAS[field]() }).strict());
+        z.object({ [field]: TARGET_FIELD_SCHEMAS[field]!() }).strict());
     const docs = accepts.map(field => TARGET_FIELD_DOCS[field]).join('; ');
-    const schema = variants.length === 1 ? variants[0] : z.union(variants);
+    const schema: z.ZodTypeAny = variants.length === 1
+        ? variants[0]!
+        : z.union(variants as unknown as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]);
     return schema.describe(`A target object with exactly one field: ${docs}. ${param.description ?? ''}`.trim());
 }
 
-export function paramToZod(param) {
-    let schema;
+export function paramToZod(param: CommandParamSpec): z.ZodTypeAny {
+    let schema: z.ZodTypeAny;
     switch (param.type) {
         case 'int':
             schema = applyDomain(z.number().int(), param.domain);
@@ -77,18 +99,16 @@ export function paramToZod(param) {
         case 'Target':
             return targetToZod(param);
         default:
-            // An unknown param type must not break tool generation for every other command.
             schema = z.string();
             break;
     }
     return param.description ? schema.describe(param.description) : schema;
 }
 
-/** One command spec entry -> {name, description, inputSchema (raw Zod shape), annotations}. */
-export function commandToolSchema(command) {
+export function commandToolSchema(command: CommandSpecEntry): CommandToolSchemaResult {
     if (!command?.name)
         throw new Error(`${command} is not a command.`);
-    const inputSchema = {};
+    const inputSchema: Record<string, z.ZodTypeAny> = {};
     for (const param of command.params ?? []) {
         const schema = paramToZod(param);
         inputSchema[param.name] = param.optional ? schema.optional() : schema;
@@ -101,8 +121,7 @@ export function commandToolSchema(command) {
     };
 }
 
-/** All commands from a spec as tool schemas, skipping operator-only ones (players/page only). */
-export function commandsToToolSchemas(spec) {
+export function commandsToToolSchemas(spec?: CommandSpecEntry[] | null): CommandToolSchemaResult[] {
     return (spec ?? [])
         .filter(command => !getCommand(command.name)?.operatorOnly)
         .map(commandToolSchema);
