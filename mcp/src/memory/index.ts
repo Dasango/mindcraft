@@ -1,13 +1,10 @@
-/**
- * Unified memory facade: Working (RAM, TTL) + Episodic (ring buffer) + Semantic (durable JSON). Phase 2.
- */
-import type { GameEvent, SemanticCategory, SemanticFact } from '../types/index.js';
+import type { GameEvent, MemoryTier, SemanticCategory, SemanticFact } from '../types/index.js';
 import { WorkingMemory, formatAge } from './working.js';
 import type { Clock, WorkingMemoryOptions } from './working.js';
 import { EpisodicMemory } from './episodic.js';
 import type { EpisodicMemoryOptions } from './episodic.js';
 import { SemanticMemory } from './semantic.js';
-import type { MemoryOpResult, SemanticMemoryOptions } from './semantic.js';
+import type { MemoryOpResult, SemanticMemoryOptions, TierFilterOptions } from './semantic.js';
 
 export * from './working.js';
 export * from './episodic.js';
@@ -19,20 +16,23 @@ export interface MemoryManagerOptions {
     working?: Omit<WorkingMemoryOptions, 'now'>;
     episodic?: Omit<EpisodicMemoryOptions, 'now'>;
     semantic?: Omit<SemanticMemoryOptions, 'now' | 'bot'>;
-    /** Directory holding bots/<name>.memory.json. If set (and semantic.filePath is not), semantic memory persists there. */
     dataDir?: string;
 }
 
-export interface PromptContextOptions {
+export interface PromptContextOptions extends TierFilterOptions {
     query?: string;
-    /** Max items per section (recent lines, episodes, semantic facts). Default 5 for episodes/facts. */
     maxItems?: number;
-    /** Top-K semantic facts. Default maxItems ?? 5. */
     k?: number;
     categories?: readonly SemanticCategory[];
     now?: number;
-    /** Max characters of the text block (hard budget). Default 2400. */
     maxChars?: number;
+}
+
+export interface RecallOptions extends TierFilterOptions {
+    query?: string;
+    categories?: readonly SemanticCategory[];
+    limit?: number;
+    now?: number;
 }
 
 export interface PromptContext {
@@ -42,7 +42,6 @@ export interface PromptContext {
     episodes: string[];
     semantic: string[];
     completedDeeds: string[];
-    /** The full compact block to paste into the prompt. */
     text: string;
 }
 
@@ -66,18 +65,15 @@ export class MemoryManager {
         this.semantic = new SemanticMemory(sem);
     }
 
-    /** Record a chat line in working memory (tiered TTL) — own words go to the separate utterance list. */
     noteChat(from: string, text: string, channel: 'public' | 'whisper' | 'bot' = 'public'): void {
         if (this.bot !== undefined && from === this.bot) { this.working.addOwnUtterance(text); return; }
         this.working.addConversation(from + ' (' + channel + '): ' + text, { actor: from, channel });
     }
 
-    /** The bot's own chat line. */
     noteOwnUtterance(text: string): void {
         this.working.addOwnUtterance(text);
     }
 
-    /** Route a game event into working memory (TTL) and the episodic log. */
     noteGameEvent(ev: GameEvent): void {
         const msg = ev.message ?? ev.type;
         if (ev.type === 'chat') { this.noteChat(ev.from ?? '?', msg); this.episodic.record({ kind: 'chat', text: msg, t: ev.t, ...(ev.from ? { actor: ev.from } : {}) }); return; }
@@ -87,26 +83,44 @@ export class MemoryManager {
         this.episodic.record({ kind, text: msg, t: ev.t });
     }
 
-    /** A finished action: working memory with tiered TTL + episodic outcome. */
     noteAction(name: string, params: unknown, ok: boolean, detail?: string, ids: { orderId?: string; taskId?: string } = {}): void {
         this.working.addAction(name, params);
         this.episodic.record({ kind: 'action_outcome', text: name + (detail ? ': ' + detail : ''), ok, ...ids });
     }
 
-    /** Apply a semantic memory operation (validated). */
     applyMemoryOperation(op: unknown): MemoryOpResult {
         return this.semantic.apply(op);
     }
 
-    /** Mark a completed deed durably (dedupe by key). */
-    noteCompletedDeed(key: string, text: string): MemoryOpResult {
-        return this.semantic.write('completed_deed', key, text, { importance: 'core' });
+    noteCompletedDeed(key: string, text: string, tier: MemoryTier = 'permanent'): MemoryOpResult {
+        return this.semantic.write('completed_deed', key, text, { importance: 'core', tier });
+    }
+
+    recall(opts: RecallOptions = {}): SemanticFact[] {
+        const now = opts.now ?? this.now();
+        const k = Math.max(1, opts.limit ?? 8);
+        const filter: TierFilterOptions = {};
+        if (opts.tiers && opts.tiers.length) filter.tiers = opts.tiers;
+        if (opts.minTier) filter.minTier = opts.minTier;
+        if (opts.query && opts.query.trim()) {
+            return this.semantic.retrieveTopK(opts.query.trim(), {
+                k,
+                now,
+                ...(opts.categories && opts.categories.length ? { categories: opts.categories } : {}),
+                ...filter,
+            });
+        }
+        const cats = opts.categories && opts.categories.length ? new Set(opts.categories) : null;
+        return this.semantic.all(now, filter).filter(f => !cats || cats.has(f.category)).slice(-k);
     }
 
     buildPromptContext(opts: PromptContextOptions = {}): PromptContext {
         const now = opts.now ?? this.now();
         const maxItems = Math.max(0, opts.maxItems ?? 5);
         const k = Math.max(0, opts.k ?? maxItems);
+        const tierFilter: TierFilterOptions = {};
+        if (opts.tiers && opts.tiers.length) tierFilter.tiers = opts.tiers;
+        if (opts.minTier) tierFilter.minTier = opts.minTier;
 
         const activeTask = this.working.activeTaskLine();
         const recent = this.working.recentLines(now);
@@ -115,11 +129,12 @@ export class MemoryManager {
         const episodes = this.episodic.lines(maxItems, now);
 
         const top = this.semantic.retrieveTopK(opts.query ?? '', {
-            k: k + this.semantic.byCategory('completed_deed', now).length, now,
+            k: k + this.semantic.byCategory('completed_deed', now, tierFilter).length,
+            now,
             ...(opts.categories ? { categories: opts.categories } : {}),
+            ...tierFilter,
         });
-        // completed deeds are always surfaced (bounded), labeled as already done.
-        const deeds = this.semantic.byCategory('completed_deed', now)
+        const deeds = this.semantic.byCategory('completed_deed', now, tierFilter)
             .sort((a, b) => b.updatedAt - a.updatedAt)
             .slice(0, Math.max(maxItems, 1) * 2);
         const deedIds = new Set(deeds.map(d => d.id));

@@ -374,40 +374,54 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         return res.error && !res.entered ? err(res.error) : ok(res);
     });
     register('remember', {
-        description: 'Persist a durable memory (place, rule, player fact, goal, completed_deed) for a bot across sessions and harnesses.',
+        description: 'Persist a tiered memory (permanent | month | day | hour | minute | ephemeral) for a bot across sessions and harnesses.',
         inputSchema: {
             agent: agentParam,
             category: z.enum(['player', 'place', 'rule', 'goal', 'completed_deed']),
             fact: z.string().min(1),
             key: z.string().optional(),
+            id: z.string().optional(),
             coords: z.tuple([z.number(), z.number(), z.number()]).optional(),
             importance: z.enum(['core', 'minor']).optional(),
+            tier: z.enum(['permanent', 'month', 'day', 'hour', 'minute', 'ephemeral']).optional().describe('Retention tier: permanent (never expires), month (30d), day (24h), hour (60m), minute (10m), ephemeral (30s).'),
+            ttl_ms: z.number().int().positive().optional().describe('Optional explicit TTL override in milliseconds.'),
+            resolved: z.boolean().optional().describe('Set true to remove a completed temporary memory.'),
         },
         annotations: {},
-    }, async ({ agent, category, fact, key, coords, importance }: any) => {
+    }, async ({ agent, category, fact, key, id, coords, importance, tier, ttl_ms, resolved }: any) => {
         const { name, memory } = memoryFor(agent);
         const coordText = coords ? ' [' + coords.map((v: any) => Math.round(v)).join(',') + ']' : '';
         const textVal = (String(fact).trim() + coordText).slice(0, 200);
         const k = (key && key.trim()) ? key.trim() : defaultMemoryKey(category, textVal);
-        const res = memory.semantic.write(category, k, textVal, { importance: importance ?? 'core' });
-        return res.ok ? ok({ agent: name, saved: res.fact }) : err(res.error ?? 'failed to save memory');
+        const res = memory.semantic.write(category, k, textVal, {
+            ...(id ? { id } : {}),
+            importance: importance ?? (tier && tier !== 'permanent' ? 'minor' : 'core'),
+            ...(tier ? { tier } : {}),
+            ...(ttl_ms !== undefined ? { ttl_ms } : {}),
+            ...(resolved !== undefined ? { resolved } : {}),
+        });
+        return res.ok ? ok({ agent: name, saved: res.fact, ...(res.removed ? { removed: res.removed } : {}) }) : err(res.error ?? 'failed to save memory');
     });
     register('recall_memory', {
-        description: 'Retrieve persisted durable memories for a bot by optional query and/or category.',
+        description: 'Retrieve persisted memories for a bot on demand by query, category, tiers, or min_tier.',
         inputSchema: {
             agent: agentParam,
             query: z.string().optional(),
             category: z.enum(['player', 'place', 'rule', 'goal', 'completed_deed']).optional(),
+            tiers: z.array(z.enum(['permanent', 'month', 'day', 'hour', 'minute', 'ephemeral'])).optional(),
+            min_tier: z.enum(['permanent', 'month', 'day', 'hour', 'minute', 'ephemeral']).optional(),
             limit: z.number().int().positive().max(25).optional(),
         },
         annotations: { readOnlyHint: true },
-    }, async ({ agent, query, category, limit }: any) => {
+    }, async ({ agent, query, category, tiers, min_tier, limit }: any) => {
         const { name, memory } = memoryFor(agent);
-        const k = limit ?? 8;
-        const cats = category ? [category] : undefined;
-        const facts = query && query.trim()
-            ? memory.semantic.retrieveTopK(query.trim(), { k, ...(cats ? { categories: cats } : {}) })
-            : memory.semantic.all().filter((f: any) => !category || f.category === category).slice(-k);
+        const facts = memory.recall({
+            ...(query ? { query } : {}),
+            ...(category ? { categories: [category] } : {}),
+            ...(tiers ? { tiers } : {}),
+            ...(min_tier ? { minTier: min_tier } : {}),
+            limit: limit ?? 8,
+        });
         return ok({ agent: name, facts });
     });
     register('forget_memory', {

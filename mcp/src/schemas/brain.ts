@@ -1,12 +1,9 @@
-/**
- * Zod schemas (Zod 4) validating LLM replies, action payloads, results, events,
- * task states and memory operations (Phase 1 scaffold).
- */
+
 import { z } from 'zod';
 import type {
     ActionResult, BotAction, GameEvent, MemoryOperation, Plan, ReflexDecision, SemanticFact, TaskRecord,
 } from '../types/index.js';
-import { ACTION_FAILURE_REASONS, GAME_EVENT_TYPES, SEMANTIC_CATEGORIES, TASK_STATES } from '../types/index.js';
+import { ACTION_FAILURE_REASONS, GAME_EVENT_TYPES, MEMORY_TIERS, SEMANTIC_CATEGORIES, TASK_STATES } from '../types/index.js';
 
 const nonEmpty = z.string().trim().min(1);
 
@@ -19,7 +16,6 @@ export const botActionSchema = z.object({
 
 export const actionFailureReasonSchema = z.enum(ACTION_FAILURE_REASONS);
 
-/** ok:true requires no error; ok:false requires a message and an honest reason (T45). */
 export const actionResultSchema = z.discriminatedUnion('ok', [
     z.object({
         ok: z.literal(true),
@@ -57,27 +53,24 @@ export const planStepSchema = z.object({
     max_seconds: z.number().positive().optional(),
 });
 
-/** Planner reply as specified in PLANNER_RULES: {"goal", "steps" (max 6), "continue"}. */
-/** (T25/T24) optional intent of a reflex/planner reply toward the running plan. */
 export const planIntentSchema = z.enum(['replace', 'append', 'pause', 'resume', 'cancel', 'continue']);
 
 export const plannerReplySchema = z.object({
     goal: z.string(),
     steps: z.array(planStepSchema).max(6),
     continue: z.boolean().default(false),
-    // (T25/T24) how this reply relates to a plan already running; (T34) durable memory updates.
+
     plan_intent: planIntentSchema.optional(),
     memory_ops: z.array(z.unknown()).optional(),
 });
 
 export const planSchema = plannerReplySchema;
 
-/** Reflex reply as specified in REFLEX_RULES: {"say", "action"|null, "plan"}. */
 export const reflexDecisionSchema = z.object({
     say: z.string().default(''),
     action: botActionSchema.nullable().default(null),
     plan: z.boolean().default(false),
-    // (T25/T24) how this reply relates to a plan already running; (T34) durable memory updates.
+
     plan_intent: planIntentSchema.optional(),
     memory_ops: z.array(z.unknown()).optional(),
 });
@@ -96,10 +89,9 @@ export const taskRecordSchema = z.object({
     lastResult: actionResultSchema.optional(),
 });
 
-/* ---------- Memory ---------- */
-
 export const semanticCategorySchema = z.enum(SEMANTIC_CATEGORIES);
 export const factImportanceSchema = z.enum(['core', 'minor']);
+export const memoryTierSchema = z.enum(MEMORY_TIERS);
 
 export const workingEntrySchema = z.object({
     layer: z.literal('working'),
@@ -126,6 +118,7 @@ export const semanticFactSchema = z.object({
     key: nonEmpty,
     text: nonEmpty,
     importance: factImportanceSchema.default('minor'),
+    tier: memoryTierSchema.optional(),
     createdAt: z.number().nonnegative(),
     updatedAt: z.number().nonnegative(),
     expiresAt: z.number().nonnegative().nullable().optional(),
@@ -138,10 +131,14 @@ export const memoryEntrySchema = z.discriminatedUnion('layer', [
 
 export const memoryWriteSchema = z.object({
     op: z.literal('write'),
+    id: nonEmpty.optional(),
     category: semanticCategorySchema,
     key: nonEmpty,
     text: nonEmpty,
     importance: factImportanceSchema.optional(),
+    tier: memoryTierSchema.optional(),
+    ttl_ms: z.number().int().positive().optional(),
+    resolved: z.boolean().optional(),
     tags: z.array(z.string()).optional(),
 });
 
@@ -152,6 +149,9 @@ export const memoryUpdateSchema = z.object({
     key: nonEmpty.optional(),
     text: nonEmpty,
     importance: factImportanceSchema.optional(),
+    tier: memoryTierSchema.optional(),
+    ttl_ms: z.number().int().positive().optional(),
+    resolved: z.boolean().optional(),
     tags: z.array(z.string()).optional(),
 }).refine(v => Boolean(v.id || v.key), { message: 'update needs "id" or "key"' });
 
@@ -164,8 +164,6 @@ export const memoryForgetSchema = z.object({
 
 export const memoryOperationSchema = z.union([memoryWriteSchema, memoryUpdateSchema, memoryForgetSchema]);
 
-/* ---------- Safe parse helpers ---------- */
-
 export type SafeParseResult<T> =
     | { ok: true; data: T; error: null }
     | { ok: false; data: null; error: string };
@@ -176,14 +174,12 @@ function formatIssues(err: z.ZodError): string {
         .join('; ');
 }
 
-/** Validate an already-parsed value. Never throws. */
 export function safeParse<S extends z.ZodType>(schema: S, value: unknown): SafeParseResult<z.output<S>> {
     const r = schema.safeParse(value);
     if (r.success) return { ok: true, data: r.data, error: null };
     return { ok: false, data: null, error: formatIssues(r.error) };
 }
 
-/** First JSON object in a model reply (tolerates code fences and chatter), like brain.js parseJsonReply. */
 export function extractJsonObject(text: unknown): unknown {
     const s = String(text ?? '');
     const start = s.indexOf('{');
@@ -206,7 +202,6 @@ export function extractJsonObject(text: unknown): unknown {
     return undefined;
 }
 
-/** Parse raw LLM text (or an already-parsed object) and validate it. Never throws. */
 export function safeParseLlmJson<S extends z.ZodType>(schema: S, raw: unknown): SafeParseResult<z.output<S>> {
     let value: unknown = raw;
     if (typeof raw === 'string' || raw == null) {
