@@ -273,15 +273,18 @@ export function expandOpToRegions(op: PlanOp): FillRegion[] {
         }
         return regions;
     }
-    return op.blocks.map(b => ({
-        x1: Math.floor(b.x),
-        y1: Math.floor(b.y),
-        z1: Math.floor(b.z),
-        x2: Math.floor(b.x),
-        y2: Math.floor(b.y),
-        z2: Math.floor(b.z),
-        block: b.block,
-    }));
+    if (op.op === 'blocks') {
+        return op.blocks.map(b => ({
+            x1: Math.floor(b.x),
+            y1: Math.floor(b.y),
+            z1: Math.floor(b.z),
+            x2: Math.floor(b.x),
+            y2: Math.floor(b.y),
+            z2: Math.floor(b.z),
+            block: b.block,
+        }));
+    }
+    return [];
 }
 
 export function expandOpToBlocks(op: PlanOp): BlockPlacement[] {
