@@ -4,7 +4,7 @@ import path from 'node:path';
 import { commandsToToolSchemas } from '../schemas/tools.js';
 import { MemoryManager } from '../memory/index.js';
 import { defaultMemoryKey } from '../brain/thinking.js';
-const text = (value: any) => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) });
+const text = (value: any) => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) });
 const ok = (data: any) => (data && typeof data === 'object' ? { content: [text(data)], structuredContent: data } : { content: [text(data)] });
 const err = (message: any) => ({ content: [text(String(message))], isError: true });
 const safe = (fn: any) => async (args: any) => {
@@ -107,6 +107,7 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
             username: z.string().optional().describe('Bot in-game name (3-16 letters, digits, underscores). Defaults to "andy" unless Microsoft auth is used.'),
             auth: z.enum(['offline', 'microsoft']).optional().describe('offline (default) for LAN worlds; microsoft for online servers.'),
             minecraft_version: z.string().optional().describe('Minecraft version like "1.21.6", or leave out to auto-detect.'),
+            include_profile: z.boolean().optional().describe('Include full saved_profile in response (default false).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, async (args: any) => {
@@ -142,11 +143,14 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         annotations: { readOnlyHint: true, openWorldHint: true },
     }, async () => ok({ agents: await bridge.listAgents(), default_agent: bridge.defaultAgentName() }));
     register('get_state', {
-        description: 'The bot\'s current full state: position, health, hunger, inventory, nearby entities/blocks, and its current action.',
-        inputSchema: { agent: agentParam },
+        description: 'The bot\'s current state: position, health, hunger, inventory, nearby entities/blocks, and current action (modes omitted unless include_modes:true).',
+        inputSchema: {
+            agent: agentParam,
+            include_modes: z.boolean().optional().describe('Include full modes list (default false).'),
+        },
         annotations: { readOnlyHint: true, openWorldHint: true },
-    }, async ({ agent }: any) => {
-        const state = await bridge.getState(agent);
+    }, async ({ agent, include_modes }: any) => {
+        const state = await bridge.getState(agent, 2500, { include_modes: Boolean(include_modes) });
         return state?.error ? err(state.error) : ok(state);
     });
     register('get_history', {
@@ -355,17 +359,18 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         return res.error && !res.broken ? ok(res) : ok(res);
     });
     register('enter_building', {
-        description: 'Walk through doors to an interior coordinate (x, y, z) with closeness 0 and verify indoors status and final distance honestly.',
+        description: 'Walk through doors to a walkable air spot near (x, y, z) without breaking blocks, and verify indoors status and distance honestly.',
         inputSchema: {
             agent: agentParam,
             x: z.number().int(),
             y: z.number().int(),
             z: z.number().int(),
             timeout_ms: z.number().int().positive().optional(),
+            no_dig: z.boolean().optional().describe('Refuse to break blocks while entering (default true).'),
         },
         annotations: { openWorldHint: true },
-    }, async ({ agent, x, y, z, timeout_ms }: any) => {
-        const res = await bridge.enterBuilding(agent, x, y, z, timeout_ms ?? 30000);
+    }, async ({ agent, x, y, z, timeout_ms, no_dig }: any) => {
+        const res = await bridge.enterBuilding(agent, x, y, z, timeout_ms ?? 30000, { no_dig });
         return res.error && !res.entered ? err(res.error) : ok(res);
     });
     register('remember', {

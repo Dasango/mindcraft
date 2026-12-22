@@ -94,6 +94,7 @@ Also: `package.json` (scripts/dependencies), `tsconfig.json`, `scripts/run-tests
 - **T46 (shoreline fix)** — `src/agent/library/surface_filter.js`: surface candidates are also rejected when water/lava/waterlogged touches any of their 6 orthogonal neighbours (shoreline/riverbank/riverbed), or when a horizontal neighbour is open with water above it (the bot would stand in water beside it); candidates deeper than the ground the bot stands on (`y < floor(bot.y) - 1`) are dropped when ground-level candidates exist, so it does not dig under itself. `skills.js` unchanged.
 - **Obsidian & door entry** — `src/agent/library/skills.js`: `breakBlockAt` now approaches within 2 blocks (`GoalNear(..., 2)`), equips the best tool via `equipBestToolForBlock`, and verifies the block actually changed after `bot.dig`; `goToGoal` enables `canOpenDoors = true` on pathfinder movements.
 - **Structured vision & indoors state** — `src/agent/library/full_state.js`: adds `nearby.playerPositions` (`[{ name, pos, distance }]`) and `surroundings.indoors` (roof + walls check) so MCP tools receive exact player coordinates and honest indoor status.
+- **Non-destructive navigation (`no_dig`)** — `src/agent/library/skills.js` and `src/agent/commands/actions.js`: adds optional `no_dig` flag to `!goTo`, `goToPosition`, and `goToGoal` so indoor navigation refuses destructive fallback paths instead of breaking walls or furnaces.
 
 ## Binding engineering rules
 

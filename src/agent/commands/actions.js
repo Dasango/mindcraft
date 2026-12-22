@@ -156,9 +156,10 @@ export const actionsList = [
         params: {
             'target': DESTINATION,
             'closeness': {type: 'float', description: 'How close to get to it.', domain: [0, Infinity], optional: true, default: 3},
-            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
+            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 },
+            'no_dig': { type: 'boolean', description: 'Refuse to dig or break blocks while navigating.', optional: true, default: false }
         },
-        perform: runAsAction(async (agent, target, closeness, range) => {
+        perform: runAsAction(async (agent, target, closeness, range, no_dig) => {
             const bot = agent.bot;
             if (target.player) return await skills.goToPlayer(bot, target.player, closeness);
             if (target.block_type) return await skills.goToNearestBlock(bot, target.block_type, closeness, range);
@@ -166,13 +167,13 @@ export const actionsList = [
             // a position is gone to as it is: the block there may be too far away to see yet
             if (target.block_loc) {
                 const [x, y, z] = target.block_loc;
-                return await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness); // the middle of the block
+                return await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness, { no_dig: Boolean(no_dig) }); // the middle of the block
             }
             const found = findTarget(agent, target, DESTINATION);
             if (!found) return;
             const { x, y, z } = found.entity.position;
             skills.log(bot, `Going to ${found.entity.name} (entity ${found.entity.id}) at (${Math.floor(x)}, ${Math.floor(y)}, ${Math.floor(z)}).`);
-            await skills.goToPosition(bot, x, y, z, closeness);
+            await skills.goToPosition(bot, x, y, z, closeness, { no_dig: Boolean(no_dig) });
         })
     },
     {

@@ -231,7 +231,7 @@ export class MindServerBridge {
             return statuses.map((s: any) => ({ name: s.name, in_game: s.status !== 'offline', status: s.status, action: s.action ?? null }));
         return this.agents;
     }
-    async getState(agent_name: any, wait_ms: any = 2500): Promise<any> {
+    async getState(agent_name: any, wait_ms: any = 2500, opts: any = {}): Promise<any> {
         if (!(await this._ensureConnected(2000)))
             return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         let name = agent_name ?? this.defaultAgentName();
@@ -243,8 +243,11 @@ export class MindServerBridge {
         while (Date.now() < deadline) {
             const state = this.states[name];
             if (state && !state.error) {
+                const base: any = { ...state };
+                if (!opts?.include_modes)
+                    delete base.modes;
                 return {
-                    ...state,
+                    ...base,
                     recent_block_changes: this.block_changes?.recentStructured?.(name) ?? [],
                     players_nearby: state.nearby?.playerPositions ?? [],
                     indoors: Boolean(state.surroundings?.indoors),
@@ -576,21 +579,37 @@ export class MindServerBridge {
         }
         for (const i of found)
             i.read = true;
+        const unread = this.inbox.filter((i: any) => i.kind === 'player_chat' && !i.read).length;
+        const timed_out = found.length === 0;
         const targetAgent = agent_name ?? found[found.length - 1]?.agent ?? this.defaultAgentName();
-        const players_nearby = targetAgent ? (this.states[targetAgent]?.nearby?.playerPositions ?? []) : [];
+        const agentState = targetAgent ? this.states[targetAgent] : null;
+        const inGame = this.agents.some((a: any) => (!targetAgent || a.name === targetAgent) && a.in_game) || Boolean(agentState && !agentState.error);
+        const players_nearby = agentState?.nearby?.playerPositions ?? [];
         const lastFrom = found.length ? found[found.length - 1].from : null;
         const speaker_pos = lastFrom ? (players_nearby.find((p: any) => p.name === lastFrom) ?? null) : null;
+        const indoors = agentState && !agentState.error && agentState.surroundings ? Boolean(agentState.surroundings.indoors) : undefined;
+        const recent_block_changes = targetAgent ? (this.block_changes?.recentStructured?.(targetAgent) ?? []) : [];
         const active_jobs = [...this.jobs.values()]
             .filter((j: any) => j.status === 'running' && (!targetAgent || j.agent === targetAgent))
             .map((j: any) => ({ id: j.id, name: j.name, status: j.status, started_at: j.started_at }));
-        return {
+        const res: any = {
             messages: found,
-            timed_out: found.length === 0,
-            recent_block_changes: targetAgent ? (this.block_changes?.recentStructured?.(targetAgent) ?? []) : [],
-            players_nearby,
-            speaker_pos,
-            active_jobs,
+            unread,
+            timed_out,
         };
+        if (timed_out && inGame)
+            res.continue = true;
+        if (speaker_pos)
+            res.speaker_pos = speaker_pos;
+        if (indoors !== undefined)
+            res.indoors = indoors;
+        if (recent_block_changes.length)
+            res.recent_block_changes = recent_block_changes;
+        if (active_jobs.length || !timed_out)
+            res.active_jobs = active_jobs;
+        if (!timed_out && players_nearby.length)
+            res.players_nearby = players_nearby;
+        return res;
     }
     getInbox(agent_name: any, { unread_only = false, include_noise = false }: any = {}) {
         this._pollSpawnLog();
@@ -687,19 +706,88 @@ export class MindServerBridge {
         const broken = !digRes.error && (block_after !== null ? (isAir(block_after) || (block_before !== null && block_after !== block_before)) : /Broke \w+ at/i.test(String(digRes.result ?? '')));
         return { broken, pos: [ix, iy, iz], block_before, block_after, output: digRes.result ?? null, error: digRes.error ?? (broken ? null : 'block was not broken') };
     }
-    async enterBuilding(agent_name: any, x: any, y: any, z: any, timeout_ms: any = 30000) {
+    async _probeBlockName(agent: string, bx: number, by: number, bz: number): Promise<string | null> {
+        try {
+            const r = await this.runCommand(agent, 'blockAt', { x: bx, y: by, z: bz }, { timeout_ms: 4000 });
+            return /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(r?.result ?? ''))?.[1] ?? null;
+        }
+        catch {
+            return null;
+        }
+    }
+    async _pickWalkableSpot(agent: string, ix: number, iy: number, iz: number): Promise<[number, number, number]> {
+        const isAir = (b: string | null) => b === 'air' || b === 'cave_air' || b === 'void_air';
+        const isFloor = (b: string | null) => b !== null && !isAir(b) && b !== 'water' && b !== 'lava';
+        const targetFeet = await this._probeBlockName(agent, ix, iy, iz);
+        if (targetFeet === null)
+            return [ix, iy, iz];
+        const targetHead = await this._probeBlockName(agent, ix, iy + 1, iz);
+        if (isAir(targetFeet) && (targetHead === null || isAir(targetHead)))
+            return [ix, iy, iz];
+        const candidates: Array<[number, number, number]> = [
+            [ix + 1, iy, iz], [ix - 1, iy, iz], [ix, iy, iz + 1], [ix, iy, iz - 1],
+            [ix + 1, iy, iz + 1], [ix + 1, iy, iz - 1], [ix - 1, iy, iz + 1], [ix - 1, iy, iz - 1],
+            [ix, iy + 1, iz],
+        ];
+        let fallback: [number, number, number] | null = null;
+        for (const [cx, cy, cz] of candidates) {
+            const f = await this._probeBlockName(agent, cx, cy, cz);
+            if (!isAir(f))
+                continue;
+            const h = await this._probeBlockName(agent, cx, cy + 1, cz);
+            if (h !== null && !isAir(h))
+                continue;
+            const fl = await this._probeBlockName(agent, cx, cy - 1, cz);
+            if (isFloor(fl))
+                return [cx, cy, cz];
+            if (!fallback)
+                fallback = [cx, cy, cz];
+        }
+        return fallback ?? [ix, iy, iz];
+    }
+    async enterBuilding(agent_name: any, x: any, y: any, z: any, timeout_ms: any = 30000, opts: any = {}) {
         const agent = agent_name ?? this.defaultAgentName();
         if (!agent)
-            return { entered: false, error: 'No agent. Call start_bot first.' };
+            return { entered: false, reason: 'no_agent', error: 'No agent. Call start_bot first.' };
         const ix = Math.floor(Number(x)), iy = Math.floor(Number(y)), iz = Math.floor(Number(z));
-        const moveRes = await this.runCommand(agent, 'goTo', { target: { block_loc: [ix, iy, iz] }, closeness: 0 }, { timeout_ms });
+        const no_dig = opts?.no_dig !== false;
+        const standing_target = await this._pickWalkableSpot(agent, ix, iy, iz);
+        const t0 = Date.now();
+        const moveRes = await this.runCommand(agent, 'goTo', { target: { block_loc: standing_target }, closeness: 0, no_dig }, { timeout_ms });
         const st = await this.getState(agent, 1500);
         const p = st && !st.error ? st.gameplay?.position : null;
         const pos = p ? [Number(p.x.toFixed(1)), Number(p.y.toFixed(1)), Number(p.z.toFixed(1))] : null;
-        const distance = p ? Number(Math.hypot(p.x - ix, p.z - iz).toFixed(2)) : null;
+        const distance = p ? Number(Math.hypot(p.x - standing_target[0], p.z - standing_target[2]).toFixed(2)) : null;
         const indoors = Boolean(st && !st.error && (st.indoors || st.surroundings?.indoors));
-        const entered = !moveRes.error && indoors && distance !== null && distance <= 2.5;
-        return { entered, indoors, pos, target: [ix, iy, iz], distance, output: moveRes.result ?? null, error: moveRes.error ?? null };
+        const rawChanges = this.block_changes?.recent?.(agent, Date.now(), 'broken') ?? [];
+        const brokenDuring = rawChanges.filter((c: any) => c.t >= t0);
+        const recent_block_changes = this.block_changes?.recentStructured?.(agent) ?? [];
+        const outStr = String(moveRes.result ?? '');
+        const usedDestructive = /destructive movements|found destructive path/i.test(outStr);
+        const noNonDestructive = /no non-destructive path found/i.test(outStr);
+        const brokeBlocks = brokenDuring.length > 0;
+        const entered = !moveRes.error && !usedDestructive && !noNonDestructive && !brokeBlocks && indoors && distance !== null && distance <= 2.5;
+        let reason: string | undefined;
+        if (!entered) {
+            if (brokeBlocks) reason = 'blocks_broken_during_entry';
+            else if (usedDestructive) reason = 'destructive_path_used';
+            else if (noNonDestructive) reason = 'no_non_destructive_path';
+            else if (moveRes.error) reason = 'command_error';
+            else if (!indoors) reason = 'not_indoors';
+            else reason = 'too_far_from_target';
+        }
+        return {
+            entered,
+            indoors,
+            pos,
+            target: [ix, iy, iz],
+            standing_target,
+            distance,
+            ...(reason ? { reason } : {}),
+            ...(recent_block_changes.length ? { recent_block_changes } : {}),
+            output: moveRes.result ?? null,
+            error: moveRes.error ?? null,
+        };
     }
     runParallel(items: any) {
         if (!Array.isArray(items) || !items.length)
@@ -1327,7 +1415,7 @@ export class MindServerBridge {
                         this.store?.addEvent(username, 'started', { reused: true });
                     }
                     catch { }
-                    return { status: 'running', reused: true, username, host, port, auth: resolved.auth, saved_profile: this._savedProfile(username) };
+                    return { status: 'running', reused: true, username, host, port, auth: resolved.auth, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
                 return { status: 'error', error: `${username} is registered but did not join the game. Call bot_status to check.` };
             }
@@ -1347,7 +1435,7 @@ export class MindServerBridge {
                         this.store?.addEvent(username, 'started', { created: true });
                     }
                     catch { }
-                    return { status: 'running', reused: false, created: true, username, host, port, auth: resolved.auth, saved_profile: this._savedProfile(username) };
+                    return { status: 'running', reused: false, created: true, username, host, port, auth: resolved.auth, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
                 return { status: 'error', error: `${username} was created but did not join the game. Call bot_status to check.` };
             }
@@ -1372,7 +1460,7 @@ export class MindServerBridge {
                         this.store?.addEvent(username, 'started', { reused: false });
                     }
                     catch { }
-                    return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid, saved_profile: this._savedProfile(username) };
+                    return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
             }
             catch { }

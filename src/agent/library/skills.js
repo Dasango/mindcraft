@@ -4137,7 +4137,7 @@ async function getFree(bot) {
     }
 }
 
-export async function goToGoal(bot, goal) {
+export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -4215,6 +4215,10 @@ export async function goToGoal(bot, goal) {
     else if (intact?.status === 'success') {
         final_movements = intactMovements;
         log(bot, `Found a path that breaks no blocks.`);
+    }
+    else if (no_dig) {
+        log(bot, `No non-destructive path found (no_dig).`);
+        return false;
     }
     else if ((await searchPath(bot, nonDestructiveMovements, goal, search_ms)).status === 'success') {
         final_movements = nonDestructiveMovements;
@@ -4518,7 +4522,7 @@ function startDoorInterval(bot) {
     return doorCheckInterval;
 }
 
-export async function goToPosition(bot, x, y, z, min_distance=2) {
+export async function goToPosition(bot, x, y, z, min_distance=2, { no_dig = false } = {}) {
     /**
      * Navigate to the given position.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -4688,7 +4692,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
         try {
             // far below and not far off: ask the search once, briefly. with no path, or a path that dives
             // further under water than one breath can cover, dig down in dry rock instead of diving into a flooded cave
-            if (above() > 16 && horizontal() <= 48 && bot.game.gameMode !== 'creative') {
+            if (!no_dig && above() > 16 && horizontal() <= 48 && bot.game.gameMode !== 'creative') {
                 const quick = await searchPath(bot, new pf.Movements(bot), new pf.goals.GoalNear(x, y, z, min_distance), 1500);
                 const tooWet = quick?.status === 'success' && pathSubmergedRun(quick.path) > 12;
                 if ((quick?.status !== 'success' || tooWet) && !bot.interrupt_code) {
@@ -4697,13 +4701,13 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
                     await descend();
                 }
             }
-            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
+            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance), { no_dig });
         } catch (err) {
             // a far away goal, especially one underground, can be too much for a single path search.
             // cover the distance in shorter hops that only aim for the right x and z, then try for the exact spot again.
             const far = horizontal() > 32;
             // a goal far below is the same: the search does not get through that much rock in its time
-            const deep = above() > 8 && bot.game.gameMode !== 'creative' && !descended;
+            const deep = !no_dig && above() > 8 && bot.game.gameMode !== 'creative' && !descended;
             if ((!far && !deep) || bot.interrupt_code) throw err;
             if (far) {
                 log(bot, `No path all the way there yet (${err.message}), traveling closer in shorter hops.`);
@@ -4717,7 +4721,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
                 log(bot, `No path all the way down yet (${err.message}), digging down toward it in steps.`);
                 await descend();
             }
-            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
+            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance), { no_dig });
         }
         const distance = bot.entity.position.distanceTo(target);
         if (distance <= min_distance+1) {
