@@ -63,7 +63,7 @@ All paths relative to `mcp/`:
 - `src/server/` — MCP stdio server (`create.ts` registers lifecycle, memory, vision, builder, and dynamic MindCraft command tools; `main.ts` wires stdio, bridge, optional brain, and zero-LLM idle reflexes; `mode.ts` resolves `MINDCRAFT_BRAIN`).
 - `src/bridge/` — Bridge to a running MindServer over socket.io (`mindserver.ts`, `helpers.ts`, `config.ts`, `events.ts`, `reflex_loop.ts`): spawns/stops `node main.js` with the keyless mock model, tails bot logs, routes chat/game events, runs zero-LLM idle wander and anti-drowning reflexes, and owns async jobs and bot state.
 - `src/brain/` — Optional model-driven brain (`loop.ts`, `helpers.ts`, `prompts.ts`, `guardrails.ts`, `reflex.ts`, `planner.ts`, `thinking.ts`).
-- `src/builder/` — Block-by-block wooden house builder (`house.ts`): pure house plan/materials, gathers wood, crafts, places blocks by hand via `!placeBlockAt`, verifies each block and reports honestly.
+- `src/builder/` — Block-by-block wooden house builder (`house.ts`) and persistent blueprints (`plans.ts`, saved to `mcp/data/bots/<name>.plans.json`). Harnesses should use `save_plan` + `execute_plan` for multi-block builds or excavations instead of calling `placeBlockAt` repeatedly.
 - `src/live/` — Pure helpers for parsing bot logs (chat, structured game/death events), disconnect reasons, scanBlocks/surface profiles, health transitions and flee targeting.
 - `src/world/` — Structured world/mining event parsers and rolling `RecentBlockChanges` buffer (`events.ts`).
 - `src/combat/` — Pure combat helpers (`helpers.ts`): best weapon selection, nearby dropped gear, and fight courage.

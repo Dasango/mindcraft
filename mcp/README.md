@@ -105,7 +105,7 @@ Optional environment (set it in the host's MCP config):
 3. **Ask for `bot_status` / `get_state`.** `bot_status` also carries `child_info.log_path`
    for the spawned bot (e.g. `%TEMP%\mindcraft-mcp-XXXXXX\main.log`) — that log is the first
    place to look when anything above misbehaves; read its tail.
-4. **Act** with the native tools (`stats`, `collectBlocks`, `fillBlocks`, …) or `run_command`.
+4. **Act** with the native tools (`stats`, `collectBlocks`, `fillBlocks`, …) or `run_command`. For multi-block building or excavation, use `save_plan` + `execute_plan` so the server runs the full blueprint locally with 0 LLM tokens instead of calling `placeBlockAt` one block at a time.
 5. **`stop_bot`** when done. By default stopping the MCP server also stops a bot it spawned
    (set `MCP_KEEP_BOT_RUNNING=1` to keep it).
 

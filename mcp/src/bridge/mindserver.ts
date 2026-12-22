@@ -7,6 +7,7 @@ import { io } from 'socket.io-client';
 import { BotStore } from '../store/index.js';
 import { parseBlockChangeLine, RecentBlockChanges } from '../world/events.js';
 import { buildHouse as buildHouseByHand } from '../builder/house.js';
+import { PlanStore, executePlan } from '../builder/plans.js';
 import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, fleeTarget, inventoryPickupDelta, } from '../live/index.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
 const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -691,6 +692,37 @@ export class MindServerBridge {
         if (!agent)
             return { error: 'No agent. Call start_bot first.' };
         return this._customJob(agent, 'build_house', opts, (job: any) => buildHouseByHand(this, agent, { ...opts, isCancelled: () => job.status === 'cancelled' }));
+    }
+    _planStore(agent: string): PlanStore {
+        const dataDir = this.store?.dir ? path.dirname(this.store.dir) : path.join(path.dirname(path.resolve(process.argv[1] ?? 'mcp/server.js')), 'data');
+        return new PlanStore({ bot: agent, dataDir });
+    }
+    savePlan(agent_name: any, input: any) {
+        const agent = agent_name ?? this.defaultAgentName() ?? 'default';
+        const store = this._planStore(agent);
+        const plan = store.save({ id: input.id, name: input.name, ops: input.ops });
+        return { agent, plan: { id: plan.id, name: plan.name, status: plan.status, progress: plan.progress, op_count: plan.ops.length } };
+    }
+    listPlans(agent_name: any, opts: any = {}) {
+        const agent = agent_name ?? this.defaultAgentName() ?? 'default';
+        const store = this._planStore(agent);
+        return { agent, plans: store.list({ includeOps: Boolean(opts?.include_ops) }) };
+    }
+    async executePlan(agent_name: any, planId: string, opts: any = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent)
+            return { error: 'No agent. Call start_bot first.' };
+        const store = this._planStore(agent);
+        return executePlan(this, agent, store, planId, opts);
+    }
+    startExecutePlanJob(agent_name: any, planId: string, opts: any = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent)
+            return { error: 'No agent. Call start_bot first.' };
+        const store = this._planStore(agent);
+        if (!store.get(planId))
+            return { error: `No plan "${planId}".` };
+        return this._customJob(agent, 'execute_plan', { plan_id: planId, ...opts }, (job: any) => executePlan(this, agent, store, planId, { ...opts, isCancelled: () => job.status === 'cancelled' }));
     }
     async breakBlock(agent_name: any, x: any, y: any, z: any, timeout_ms: any = 30000) {
         const agent = agent_name ?? this.defaultAgentName();

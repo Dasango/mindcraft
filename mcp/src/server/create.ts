@@ -336,6 +336,78 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         const res = await bridge.buildHouse(agent, opts);
         return res.error ? err(res.error) : ok(res);
     });
+    const vec3Schema = z.tuple([z.number().int(), z.number().int(), z.number().int()]);
+    const planOpSchema = z.discriminatedUnion('op', [
+        z.object({ op: z.literal('fill'), from: vec3Schema, to: vec3Schema, block: z.string().min(1), hollow: z.boolean().optional() }),
+        z.object({ op: z.literal('clear'), from: vec3Schema, to: vec3Schema }),
+        z.object({ op: z.literal('excavate'), from: vec3Schema, to: vec3Schema }),
+        z.object({
+            op: z.literal('box'),
+            from: vec3Schema,
+            to: vec3Schema,
+            wall: z.string().min(1),
+            floor: z.string().min(1).optional(),
+            roof: z.string().min(1).optional(),
+            doorway: z.object({
+                side: z.enum(['north', 'south', 'east', 'west']),
+                offset: z.number().int().optional(),
+                width: z.number().int().positive().optional(),
+                height: z.number().int().positive().optional(),
+            }).optional(),
+        }),
+        z.object({
+            op: z.literal('blocks'),
+            blocks: z.array(z.object({ x: z.number().int(), y: z.number().int(), z: z.number().int(), block: z.string().min(1) })).min(1),
+        }),
+    ]);
+    register('save_plan', {
+        description: 'Save a structured building or excavation blueprint once on disk so execute_plan can run it locally with 0 LLM tokens. Prefer this over repeated placeBlockAt calls.',
+        inputSchema: {
+            agent: agentParam,
+            id: z.string().optional(),
+            name: z.string().min(1),
+            ops: z.array(planOpSchema).min(1),
+            execute: z.boolean().optional().describe('Start executing the saved plan immediately.'),
+            background: z.boolean().optional().describe('When execute:true, run in background (default true).'),
+            mode: z.enum(['auto', 'creative', 'survival']).optional(),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, id, name, ops, execute, background, mode }: any) => {
+        const saved = bridge.savePlan(agent, { id, name, ops });
+        if (!execute) return ok(saved);
+        if (background !== false) {
+            const job = bridge.startExecutePlanJob(agent, saved.plan.id, { mode });
+            return job.error ? err(job.error) : ok({ ...saved, job });
+        }
+        const execRes = await bridge.executePlan(agent, saved.plan.id, { mode });
+        return execRes.error && !execRes.ok ? err(execRes.error) : ok({ ...saved, execution: execRes });
+    });
+    register('execute_plan', {
+        description: 'Execute a saved blueprint locally with 0 LLM tokens (uses /fill in creative/cheats or block-by-block in survival; interruptible via cancel_job).',
+        inputSchema: {
+            agent: agentParam,
+            id: z.string().min(1),
+            mode: z.enum(['auto', 'creative', 'survival']).optional(),
+            resume: z.boolean().optional().describe('Resume from last completed operation index.'),
+            background: z.boolean().optional().describe('Run in background and return job id (default true).'),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async ({ agent, id, mode, resume, background }: any) => {
+        if (background !== false) {
+            const job = bridge.startExecutePlanJob(agent, id, { mode, resume });
+            return job.error ? err(job.error) : ok(job);
+        }
+        const res = await bridge.executePlan(agent, id, { mode, resume });
+        return res.error && !res.ok ? err(res.error) : ok(res);
+    });
+    register('list_plans', {
+        description: 'List saved blueprints and progress for a bot (compact summary; pass include_ops:true to inspect operations).',
+        inputSchema: {
+            agent: agentParam,
+            include_ops: z.boolean().optional(),
+        },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, include_ops }: any) => ok(bridge.listPlans(agent, { include_ops })));
     register('cancel_job', {
         description: 'Cancel a running background job by id or for an agent, and send stop to the bot.',
         inputSchema: {
