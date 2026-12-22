@@ -17,7 +17,7 @@ async function connectTestServer(bridge) {
 }
 
 function makeBridge(tmpDir, overrides = {}) {
-    const bridge = new MindServerBridge({ data_dir: tmpDir });
+    const bridge = new MindServerBridge({ storeDir: path.join(tmpDir, 'bots') });
     bridge.socket = { connected: true, emit() {}, disconnect() {} };
     bridge.agents = [{ name: 'Mateo', in_game: true, status: 'online' }];
     bridge.states = {

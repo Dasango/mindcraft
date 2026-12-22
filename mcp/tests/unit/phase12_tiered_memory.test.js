@@ -101,7 +101,7 @@ test('upsert by key/id deduplicates and resolved:true drops completed temporary 
 test('tier-filtered recall via MemoryManager and MCP remember/recall_memory tools', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-mem-mcp-'));
     try {
-        const bridge = new MindServerBridge({ data_dir: tmp });
+        const bridge = new MindServerBridge({ storeDir: path.join(tmp, 'bots') });
         bridge.agents = [{ name: 'Mateo', in_game: true, status: 'online' }];
         bridge.listAgents = async () => bridge.agents;
         bridge.getCommands = async () => [];
