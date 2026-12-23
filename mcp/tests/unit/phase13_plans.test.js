@@ -104,9 +104,15 @@ test('executePlan falls back to survival placeBlockAt and supports cancellation 
         const bridge = makeBridge(tmp, {
             gamemode: 'survival',
             runCommand: async (_a, name, params) => {
-                bridge.cmds.push({ name, params });
-                if (bridge.cmds.length === 2) cancelAfter = true;
-                return { result: 'Placed', error: null };
+                if (name === 'placeBlockAt') {
+                    bridge.cmds.push({ name, params });
+                    if (bridge.cmds.length === 2) cancelAfter = true;
+                    return { result: 'Placed', error: null };
+                }
+                if (name === 'blockAt') {
+                    return { result: `Block at (${params.x}, ${params.y}, ${params.z}): air`, error: null };
+                }
+                return { result: 'unsupported', error: null };
             },
         });
         const store = new PlanStore({ bot: 'Mateo', dataDir: tmp });
@@ -164,3 +170,4 @@ test('MCP save_plan, list_plans, and execute_plan work end to end', async () => 
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
+

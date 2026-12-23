@@ -1,13 +1,3 @@
-// Zero-LLM idle reflexes for agent-agnostic mode (MINDCRAFT_BRAIN=0).
-//
-// When an external agent (OpenCode, Claude Code, Codex, Pi, Grok Bot, ...) drives the bot, the built-in brain is
-// off, and with it its idle wander. This loop keeps the bot alive-looking and safe with NO model calls:
-//   - gentle idle wander: after ~20 s without an acting MCP tool call or player chat, and only while the bot is
-//     idle, start a short wander (radius 7, 12 s). Any acting tool call stops it right away.
-//   - anti-drowning: if the bot's head is under water and it is idle (or only doing the idle wander), stop and
-//     swim up to the surface / shore (!goToSurface). If it is busy with the agent's own action, it is left alone.
-// Reads only the cached state-update snapshots (no extra requests), ticks every 2 s, timers are unref'd.
-
 type EnvLike = Record<string, string | undefined>;
 
 export interface ReflexOptions {
@@ -28,6 +18,8 @@ export interface ReflexBridge {
     states: Record<string, any>;
     agents?: Array<{ name: string; in_game?: boolean }>;
     jobs?: Map<string, { agent?: string; status?: string }>;
+    last_activity_at?: Record<string, number>;
+    in_flight_commands?: Record<string, number>;
     env?: EnvLike;
     runCommand(agent: string, name: string, params?: Record<string, unknown>, opts?: Record<string, unknown>): Promise<any>;
 }
@@ -37,10 +29,9 @@ const isOff = (v: string | undefined) => typeof v === 'string' && OFF.has(v.trim
 
 export const FLUID_NAMES = new Set(['water', 'flowing_water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
 
-/** Tools that only read / listen: they do not count as the agent driving the bot. */
 export const PASSIVE_TOOLS = new Set([
     'wait_for_chat', 'get_state', 'bot_status', 'list_agents', 'get_history', 'get_bot_memory', 'inbox', 'bot_events',
-    'job_status', 'list_jobs', 'get_vision', 'brain_status',
+    'job_status', 'list_jobs', 'get_vision', 'brain_status', 'list_plans',
 ]);
 
 const STOP_TOOLS = new Set(['stop_agent', 'stop_wander', 'stop_bot']);
@@ -49,18 +40,19 @@ export function isPassiveTool(name: string): boolean {
     return PASSIVE_TOOLS.has(name);
 }
 
-/** Resolve reflex settings from env. Active only in agent-agnostic mode unless MCP_IDLE_REFLEX=1. */
 export function resolveReflexConfig(env: EnvLike = {}, brainEnabled = true) {
     const forced = typeof env.MCP_IDLE_REFLEX === 'string' && ['1', 'true', 'on', 'yes'].includes(env.MCP_IDLE_REFLEX.trim().toLowerCase());
     const enabled = forced || !brainEnabled;
+    const rawIdle = env.MCP_IDLE_MS !== undefined ? Number(env.MCP_IDLE_MS) : NaN;
+    const idleMs = Number.isFinite(rawIdle) && rawIdle > 0 ? Math.floor(rawIdle) : undefined;
     return {
         enabled,
         wanderEnabled: enabled && !isOff(env.MCP_IDLE_WANDER),
         drownEnabled: enabled && !isOff(env.MCP_ANTI_DROWN),
+        ...(idleMs !== undefined ? { idleMs } : {}),
     };
 }
 
-/** Head under water according to the cached full state (surroundings.head). */
 export function isHeadUnderwater(state: any): boolean {
     const head = state?.surroundings?.head;
     return typeof head === 'string' && FLUID_NAMES.has(head);
@@ -108,7 +100,7 @@ export class IdleReflexLoop {
         this.enabled = opts.enabled ?? true;
         this.wanderEnabled = opts.wanderEnabled ?? true;
         this.drownEnabled = opts.drownEnabled ?? true;
-        this.idleMs = opts.idleMs ?? 20000;
+        this.idleMs = opts.idleMs ?? 60000;
         this.tickMs = opts.tickMs ?? 2000;
         this.wanderRadius = opts.wanderRadius ?? 7;
         this.wanderSeconds = opts.wanderSeconds ?? 12;
@@ -149,7 +141,6 @@ export class IdleReflexLoop {
         return [...known];
     }
 
-    /** An MCP tool call started. Acting tools reset the idle clock and stop a running idle wander. */
     onToolStart(name: string, args: any = {}) {
         if (!this.enabled || this.stopped || isPassiveTool(name)) return;
         for (const n of this.names(args)) {
@@ -157,12 +148,10 @@ export class IdleReflexLoop {
             b.acting++;
             b.lastActive = this.now();
             if (b.wanderRunning) {
-                // The agent's own command interrupts the wander action by itself. No '!stop' here: a late stop
-                // could cancel the agent's command instead. Read-only tools (stop, set_mode) are the exception.
                 b.wanderRunning = false;
                 b.lastWanderEnd = this.now();
                 if (STOP_TOOLS.has(name)) {
-                    Promise.resolve().then(() => this.bridge.runCommand(n, 'stop', {}, { timeout_ms: 5000 })).catch(() => {});
+                    Promise.resolve().then(() => this.bridge.runCommand(n, 'stop', {}, { timeout_ms: 5000, _reflex: true })).catch(() => {});
                 }
             }
         }
@@ -180,7 +169,6 @@ export class IdleReflexLoop {
         if (name === 'stop_bot' && !args?.agent) this.bots.clear();
     }
 
-    /** Player chat arrived: the agent is about to react, so reset the idle clock. */
     onChat(agent?: string) {
         if (!this.enabled || this.stopped) return;
         const list = agent ? [agent] : [...this.bots.keys()];
@@ -203,6 +191,10 @@ export class IdleReflexLoop {
         return false;
     }
 
+    private commandInFlight(name: string): boolean {
+        return (this.bridge.in_flight_commands?.[name] ?? 0) > 0;
+    }
+
     async tick() {
         if (!this.enabled || this.stopped || this.ticking) return;
         this.ticking = true;
@@ -222,7 +214,6 @@ export class IdleReflexLoop {
         const now = this.now();
         if (!this.connected(name)) { b.wanderRunning = false; return; }
 
-        // track whether our idle wander is still going
         if (b.wanderRunning && (!isBotIdle(state) ? false : now - b.wanderStarted > (this.wanderSeconds + 5) * 1000)) {
             b.wanderRunning = false;
             b.lastWanderEnd = now;
@@ -232,7 +223,6 @@ export class IdleReflexLoop {
             b.lastWanderEnd = now;
         }
 
-        // --- anti-drowning ---
         if (this.drownEnabled) {
             if (isHeadUnderwater(state) && (state.gameplay.health ?? 1) > 0) b.wetTicks++;
             else b.wetTicks = 0;
@@ -244,29 +234,30 @@ export class IdleReflexLoop {
                     b.wanderRunning = false;
                     try {
                         this.log(`mindcraft-mcp reflex: ${name} is underwater and idle; swimming up to the surface`);
-                        await this.bridge.runCommand(name, 'stop', {}, { timeout_ms: 5000 }).catch(() => {});
-                        await this.bridge.runCommand(name, 'goToSurface', {}, { timeout_ms: 30000 });
-                    } catch { /* never break the server */ }
+                        await this.bridge.runCommand(name, 'stop', {}, { timeout_ms: 5000, _reflex: true }).catch(() => {});
+                        await this.bridge.runCommand(name, 'goToSurface', {}, { timeout_ms: 30000, _reflex: true });
+                    } catch { }
                     finally { b.rescuing = false; b.lastActive = this.now(); }
                     return;
                 }
             }
-            if (b.wetTicks > 0) return; // never wander while submerged
+            if (b.wetTicks > 0) return;
         }
 
-        // --- gentle idle wander ---
         if (!this.wanderEnabled) return;
-        if (b.acting > 0 || b.wanderRunning || b.rescuing) return;
-        if (now - b.lastActive < this.idleMs) return;
+        if (b.acting > 0 || b.wanderRunning || b.rescuing || this.commandInFlight(name)) return;
+        const bridgeActivity = this.bridge.last_activity_at?.[name] ?? 0;
+        const lastActive = Math.max(b.lastActive, bridgeActivity);
+        if (now - lastActive < this.idleMs) return;
         if (now - b.lastWanderEnd < this.wanderCooldownMs) return;
         if (!isBotIdle(state) || this.jobRunning(name)) return;
         const legs = state.surroundings?.legs;
-        if (typeof legs === 'string' && FLUID_NAMES.has(legs)) return; // in water: leave it to anti-drowning / the agent
+        if (typeof legs === 'string' && FLUID_NAMES.has(legs)) return;
         b.wanderRunning = true;
         b.wanderStarted = now;
-        this.log(`mindcraft-mcp reflex: ${name} idle for ${Math.round((now - b.lastActive) / 1000)} s; gentle wander`);
+        this.log(`mindcraft-mcp reflex: ${name} idle for ${Math.round((now - lastActive) / 1000)} s; gentle wander`);
         Promise.resolve()
-            .then(() => this.bridge.runCommand(name, 'wander', { seconds: this.wanderSeconds, radius: this.wanderRadius }, { timeout_ms: (this.wanderSeconds + 20) * 1000 }))
+            .then(() => this.bridge.runCommand(name, 'wander', { seconds: this.wanderSeconds, radius: this.wanderRadius }, { timeout_ms: (this.wanderSeconds + 20) * 1000, _reflex: true }))
             .catch(() => {})
             .finally(() => { b.wanderRunning = false; b.lastWanderEnd = this.now(); });
     }

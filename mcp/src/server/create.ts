@@ -120,16 +120,18 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         return ok(res);
     });
     register('bot_status', {
-        description: 'Whether a bot is running: who started it, its in-game status and current action, whether this server spawned it, and recent_bot_output (what the bot said/printed in game — in-game player chat lands here).',
-        inputSchema: {},
+        description: 'Whether a bot is running: who started it, its in-game status and current action, whether this server spawned it, and recent_bot_output (compact tail by default; pass full_log:true for full buffer).',
+        inputSchema: {
+            full_log: z.boolean().optional().describe('Return full recent_bot_output without compact cap (default false).'),
+        },
         annotations: { readOnlyHint: true, openWorldHint: true },
-    }, async () => {
+    }, async ({ full_log }: any = {}) => {
         let agents = [];
         try {
             agents = await bridge.listAgents();
         }
         catch { }
-        const st = bridge.status();
+        const st = bridge.status({ full_log: Boolean(full_log) });
         return ok({ ...st, agents: st.agents?.length ? st.agents : agents });
     });
     register('stop_bot', {
@@ -185,11 +187,14 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         return res?.error ? err(res.error) : ok(res);
     });
     register('get_bot_memory', {
-        description: 'A bot\'s persistent memory: personality, current task with steps/done flags, notes, last command and events. Survives disconnects, death and restarts; start_bot hands it back as saved_profile.',
-        inputSchema: { agent: agentParam },
+        description: 'A bot\'s persistent memory: personality, current task with steps/done flags, recent notes, last command and recent events (compact by default; pass full:true for full dump including lastKnownState).',
+        inputSchema: {
+            agent: agentParam,
+            full: z.boolean().optional().describe('Include full notes, events, and lastKnownState (default false).'),
+        },
         annotations: { readOnlyHint: true },
-    }, async ({ agent }: any) => {
-        const res = bridge.getBotMemory(agent);
+    }, async ({ agent, full }: any) => {
+        const res = bridge.getBotMemory(agent, { full: Boolean(full) });
         return res.error ? err(res.error) : ok(res);
     });
     register('set_bot_task', {
@@ -653,3 +658,4 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
     registerDynamicTools().catch(() => { });
     return { server, registerDynamicTools };
 }
+

@@ -34,6 +34,11 @@ export class MindServerBridge {
     events: any[];
     jobs: Map<string, any>;
     _seq: number;
+    last_activity_at: Record<string, number>;
+    in_flight_commands: Record<string, number>;
+    _lifecycle_events: Map<string, Array<{ seq: number; type: string; agent: string; detail: any; at: string }>>;
+    _lifecycle_cursor: Map<string, number>;
+    _lifecycle_seq: number;
     _log_offset: number;
     _log_timer: any;
     log_poll_ms: number;
@@ -68,6 +73,11 @@ export class MindServerBridge {
         this.events = [];
         this.jobs = new Map();
         this._seq = 0;
+        this.last_activity_at = {};
+        this.in_flight_commands = {};
+        this._lifecycle_events = new Map();
+        this._lifecycle_cursor = new Map();
+        this._lifecycle_seq = 0;
         this._prev_states = {};
         this._state_at = {};
         this._dead_latched = new Set();
@@ -96,6 +106,7 @@ export class MindServerBridge {
             for (const a of this.agents) {
                 const now_a = next.find((x: any) => x.name === a.name);
                 if (a.in_game && (!now_a || !now_a.in_game)) {
+                    this._failRunningJobs(a.name, 'bot_disconnected');
                     const t = setTimeout(() => {
                         const why = this._takeDisconnectReason();
                         this._pushEvent('bot_disconnected', a.name, why ? { detail: why.reason, raw: why.raw } : { detail: 'left the game (no reason in the log)' });
@@ -150,8 +161,21 @@ export class MindServerBridge {
             this.log(`[bot-output] ${agentName}: ${message}`);
         });
         socket.on('connect', () => socket.emit('listen-to-agents'));
-        socket.on('disconnect', () => { if (this.socket === socket)
-            this.socket = null; });
+        socket.on('agent-disconnected', (agentName: any, detail: any) => {
+            const name = typeof agentName === 'string' ? agentName : (agentName?.name ?? null);
+            this._failRunningJobs(name, 'bot_disconnected');
+            this._pushEvent('bot_disconnected', name, detail ?? { detail: 'agent disconnected' });
+        });
+        socket.on('bot-restarted', (agentName: any, detail: any) => {
+            const name = typeof agentName === 'string' ? agentName : (agentName?.name ?? null);
+            this._failRunningJobs(name, 'bot_restarted');
+            this._pushEvent('bot_restarted', name, detail ?? { detail: 'bot restarted' });
+        });
+        socket.on('disconnect', () => {
+            this._failRunningJobs(null, 'bot_disconnected');
+            if (this.socket === socket)
+                this.socket = null;
+        });
         this.socket = socket;
         return socket;
     }
@@ -247,11 +271,13 @@ export class MindServerBridge {
                 const base: any = { ...state };
                 if (!opts?.include_modes)
                     delete base.modes;
+                const events = this._drainLifecycleEvents(name);
                 return {
                     ...base,
                     recent_block_changes: this.block_changes?.recentStructured?.(name) ?? [],
                     players_nearby: state.nearby?.playerPositions ?? [],
                     indoors: Boolean(state.surroundings?.indoors),
+                    ...(events.length ? { events } : {}),
                 };
             }
             await sleep(120);
@@ -269,7 +295,7 @@ export class MindServerBridge {
             return res;
         return res?.commands ?? { error: `${name} did not answer with its commands.` };
     }
-    async runCommand(agent_name: any, name: any, params: any = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS, _fill_checked = false }: any = {}): Promise<any> {
+    async runCommand(agent_name: any, name: any, params: any = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS, _fill_checked = false, _reflex = false }: any = {}): Promise<any> {
         if (name === 'fillBlocks' && !_fill_checked) {
             const r = await this.fillBlocksSafe(agent_name ?? this.defaultAgentName(), params, { move_out: true });
             return { result: r.result ?? null, error: r.error ?? null };
@@ -288,7 +314,20 @@ export class MindServerBridge {
             return { result: null, error: 'No agent to run the command on. Call start_bot first.' };
         if (!(await this._ensureConnected(3000)))
             return { result: null, error: `MindServer on port ${this.mindserver_port} is not reachable.` };
-        const res = await this._emitAck('run-command', timeout_ms, agent, { from: 'MCP', name, params: params ?? {} });
+        if (!_reflex) {
+            this._touchActivity(agent);
+            this.in_flight_commands[agent] = (this.in_flight_commands[agent] ?? 0) + 1;
+        }
+        let res: any;
+        try {
+            res = await this._emitAck('run-command', timeout_ms, agent, { from: 'MCP', name, params: params ?? {} });
+        }
+        finally {
+            if (!_reflex) {
+                this.in_flight_commands[agent] = Math.max(0, (this.in_flight_commands[agent] ?? 1) - 1);
+                this._touchActivity(agent);
+            }
+        }
         try {
             this.store?.recordCommand(agent, name, params ?? {}, !res?.error);
         }
@@ -301,6 +340,7 @@ export class MindServerBridge {
             return { error: 'No agent to send chat to. Call start_bot first.' };
         if (!(await this._ensureConnected(3000)))
             return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
+        this._touchActivity(agent);
         this.socket.emit('send-message', agent, { from, message: String(message) });
         this._pushInbox({ agent, to: agent, from, text: String(message), kind: 'chat_sent' });
         return { sent: true, agent };
@@ -392,11 +432,113 @@ export class MindServerBridge {
             this.inbox.splice(0, this.inbox.length - 500);
         return item;
     }
+    _touchActivity(agent?: string | null) {
+        const name = agent ?? this.defaultAgentName();
+        if (name)
+            this.last_activity_at[name] = Date.now();
+    }
+    _recordLifecycleEvent(type: any, agent: any, detail: any, at: string) {
+        let normalized: string | null = null;
+        if (type === 'bot_disconnected' || type === 'bot_restarted' || type === 'hurt' || type === 'flee')
+            normalized = type;
+        else if (type === 'bot_damaged')
+            normalized = 'hurt';
+        else if (type === 'knockback_reaction')
+            normalized = 'flee';
+        if (!normalized)
+            return;
+        const key = String(agent ?? this.defaultAgentName() ?? '*');
+        const list = this._lifecycle_events.get(key) ?? [];
+        list.push({ seq: ++this._lifecycle_seq, type: normalized, agent: key, detail: detail ?? null, at });
+        if (list.length > 30)
+            list.splice(0, list.length - 30);
+        this._lifecycle_events.set(key, list);
+    }
+    _drainLifecycleEvents(agent?: string | null) {
+        const out: Array<{ type: string; agent: string; detail: any; at: string }> = [];
+        if (agent) {
+            const list = this._lifecycle_events.get(agent) ?? [];
+            const cursor = this._lifecycle_cursor.get(agent) ?? 0;
+            let maxSeq = cursor;
+            for (const ev of list) {
+                if (ev.seq > cursor) {
+                    out.push({ type: ev.type, agent: ev.agent, detail: ev.detail, at: ev.at });
+                    if (ev.seq > maxSeq)
+                        maxSeq = ev.seq;
+                }
+            }
+            if (maxSeq > cursor)
+                this._lifecycle_cursor.set(agent, maxSeq);
+            return out;
+        }
+        const all: Array<{ seq: number; type: string; agent: string; detail: any; at: string }> = [];
+        for (const [key, list] of this._lifecycle_events.entries()) {
+            const cursor = this._lifecycle_cursor.get(key) ?? 0;
+            let maxSeq = cursor;
+            for (const ev of list) {
+                if (ev.seq > cursor) {
+                    all.push(ev);
+                    if (ev.seq > maxSeq)
+                        maxSeq = ev.seq;
+                }
+            }
+            if (maxSeq > cursor)
+                this._lifecycle_cursor.set(key, maxSeq);
+        }
+        all.sort((a, b) => a.seq - b.seq);
+        return all.map(({ type, agent: ag, detail, at }) => ({ type, agent: ag, detail, at }));
+    }
+    resetStaleRunningPlans(agent_name?: string | null, reason: string = 'bot_disconnected') {
+        const names = new Set<string>();
+        if (agent_name)
+            names.add(agent_name);
+        else {
+            for (const a of this.agents) {
+                if (a?.name)
+                    names.add(a.name);
+            }
+            if (this._spawned_username)
+                names.add(this._spawned_username);
+            const def = this.defaultAgentName();
+            if (def)
+                names.add(def);
+        }
+        let total = 0;
+        for (const n of names) {
+            try {
+                total += this._planStore(n).resetStaleRunningPlans(reason);
+            }
+            catch { }
+        }
+        return total;
+    }
+    _failRunningJobs(agent: string | null, reason: string) {
+        let failed = 0;
+        const ended = new Date().toISOString();
+        for (const job of this.jobs.values()) {
+            if (job.status !== 'running')
+                continue;
+            if (agent && job.agent !== agent)
+                continue;
+            if (job._watchdog) {
+                clearTimeout(job._watchdog);
+                job._watchdog = null;
+            }
+            job.status = 'error';
+            job.error = reason;
+            job.outcome = 'error';
+            job.ended_at = ended;
+            failed++;
+        }
+        this.resetStaleRunningPlans(agent, reason);
+        return failed;
+    }
     _pushEvent(type: any, agent: any, detail: any) {
         const ev = { type, agent, detail: detail ?? null, at: new Date().toISOString() };
         this.events.push(ev);
         if (this.events.length > 200)
             this.events.splice(0, this.events.length - 200);
+        this._recordLifecycleEvent(type, agent, detail, ev.at);
         this.log(`[event] ${type} ${agent ?? ''} ${JSON.stringify(detail ?? '')}`.trim());
         for (const fn of this.event_listeners) {
             try {
@@ -455,6 +597,13 @@ export class MindServerBridge {
         const agent_names = new Set([...this.agents.map((a: any) => a.name), this._spawned_username].filter(Boolean));
         for (const raw of text.split('\n')) {
             const line = raw.replace(/\r$/, '');
+            if (/Agent process restarted|Infinite action loop detected|Restarting agent/i.test(line)) {
+                const target = [...agent_names].find((n: any) => line.includes(String(n))) ?? this._spawned_username ?? this.defaultAgentName() ?? null;
+                this._failRunningJobs(target, 'bot_restarted');
+                this._pushEvent('bot_restarted', target, { detail: line.trim().slice(0, 200) });
+                found++;
+                continue;
+            }
             const pde = parsePlayerDeathLine(line);
             if (pde) {
                 this._pushEvent('game_player_died', pde.agent, { player: pde.player, killer: pde.killer, message: pde.message, source: 'game' });
@@ -550,6 +699,7 @@ export class MindServerBridge {
     _surfaceChat(entry: any) {
         if (entry.kind !== 'player_chat' || !entry.from)
             return;
+        this._touchActivity(entry.agent);
         this._pushEvent('player_chat', entry.agent, { from: entry.from, text: entry.text, channel: entry.channel, routed_to: entry.routed_to, inbox_id: entry.id });
         for (const fn of this.chat_listeners) {
             try {
@@ -593,6 +743,7 @@ export class MindServerBridge {
         const active_jobs = [...this.jobs.values()]
             .filter((j: any) => j.status === 'running' && (!targetAgent || j.agent === targetAgent))
             .map((j: any) => ({ id: j.id, name: j.name, status: j.status, started_at: j.started_at }));
+        const events = this._drainLifecycleEvents(targetAgent);
         const res: any = {
             messages: found,
             unread,
@@ -600,6 +751,8 @@ export class MindServerBridge {
         };
         if (timed_out && inGame)
             res.continue = true;
+        if (events.length)
+            res.events = events;
         if (speaker_pos)
             res.speaker_pos = speaker_pos;
         if (indoors !== undefined)
@@ -627,7 +780,9 @@ export class MindServerBridge {
     }
     startJob(agent_name: any, name: any, params: any = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS }: any = {}) {
         const id = `job-${++this._seq}`;
-        const job: any = { id, agent: agent_name ?? this.defaultAgentName(), name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
+        const agent = agent_name ?? this.defaultAgentName();
+        this._touchActivity(agent);
+        const job: any = { id, agent, name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
         this.jobs.set(id, job);
         const watchdog = setTimeout(() => {
             if (job.status === 'running') {
@@ -638,30 +793,60 @@ export class MindServerBridge {
             }
         }, timeout_ms > 0 ? timeout_ms + 5000 : 600000);
         watchdog.unref?.();
+        job._watchdog = watchdog;
         this.runCommand(job.agent, name, job.params, { timeout_ms }).then((res: any) => {
             clearTimeout(watchdog);
+            job._watchdog = null;
+            if (job.status !== 'running')
+                return;
             job.status = res.error ? 'error' : 'done';
             job.outcome = res.error ? 'error' : /not reach|unable to reach|pathfinding stopped|no path found|path not found/i.test(String(res.result ?? '')) ? 'unreached' : 'ok';
             job.result = res.result ?? null;
             job.error = res.error ?? null;
             job.ended_at = new Date().toISOString();
-        }).catch((e: any) => { clearTimeout(watchdog); job.status = 'error'; job.error = e?.message ?? String(e); job.outcome = 'error'; job.ended_at = new Date().toISOString(); });
-        return job;
+            this._touchActivity(job.agent);
+        }).catch((e: any) => {
+            clearTimeout(watchdog);
+            job._watchdog = null;
+            if (job.status !== 'running')
+                return;
+            job.status = 'error';
+            job.error = e?.message ?? String(e);
+            job.outcome = 'error';
+            job.ended_at = new Date().toISOString();
+        });
+        return this._publicJob(job);
+    }
+    _publicJob(job: any) {
+        const { _watchdog, ...pub } = job;
+        return pub;
     }
     _customJob(agent_name: any, name: any, params: any, fn: any) {
         const id = `job-${++this._seq}`;
-        const job: any = { id, agent: agent_name ?? this.defaultAgentName(), name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
+        const agent = agent_name ?? this.defaultAgentName();
+        this._touchActivity(agent);
+        const job: any = { id, agent, name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
         this.jobs.set(id, job);
         Promise.resolve().then(() => fn(job)).then((result: any) => {
+            if (job.status !== 'running')
+                return;
             job.status = 'done';
             job.result = result ?? null;
             job.outcome = 'ok';
             job.ended_at = new Date().toISOString();
-        }).catch((e: any) => { job.status = 'error'; job.error = e?.message ?? String(e); job.outcome = 'error'; job.ended_at = new Date().toISOString(); });
-        return job;
+            this._touchActivity(job.agent);
+        }).catch((e: any) => {
+            if (job.status !== 'running')
+                return;
+            job.status = 'error';
+            job.error = e?.message ?? String(e);
+            job.outcome = 'error';
+            job.ended_at = new Date().toISOString();
+        });
+        return this._publicJob(job);
     }
-    jobStatus(id: any) { const job = this.jobs.get(id); return job ? { ...job } : { error: `No job "${id}".` }; }
-    listJobs(agent_name: any) { return { jobs: [...this.jobs.values()].filter((j: any) => !agent_name || j.agent === agent_name).map((j: any) => ({ ...j })) }; }
+    jobStatus(id: any) { const job = this.jobs.get(id); return job ? this._publicJob(job) : { error: `No job "${id}".` }; }
+    listJobs(agent_name: any) { return { jobs: [...this.jobs.values()].filter((j: any) => !agent_name || j.agent === agent_name).map((j: any) => this._publicJob(j)) }; }
     async cancelJob({ id, agent }: any = {}) {
         const targets = [];
         for (const job of this.jobs.values()) {
@@ -722,7 +907,7 @@ export class MindServerBridge {
         const store = this._planStore(agent);
         if (!store.get(planId))
             return { error: `No plan "${planId}".` };
-        return this._customJob(agent, 'execute_plan', { plan_id: planId, ...opts }, (job: any) => executePlan(this, agent, store, planId, { ...opts, isCancelled: () => job.status === 'cancelled' }));
+        return this._customJob(agent, 'execute_plan', { plan_id: planId, ...opts }, (job: any) => executePlan(this, agent, store, planId, { ...opts, isCancelled: () => job.status !== 'running' }));
     }
     async breakBlock(agent_name: any, x: any, y: any, z: any, timeout_ms: any = 30000) {
         const agent = agent_name ?? this.defaultAgentName();
@@ -1095,7 +1280,7 @@ export class MindServerBridge {
         if (state?.error)
             return { error: state.error };
         const target = fleeTarget(state.gameplay.position, threat_pos, 16);
-        const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0 }, { timeout_ms: 30000 });
+        const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0, no_dig: true }, { timeout_ms: 30000 });
         return { agent, threat: threat_pos, flee_to: target, moved: !res.error, error: res.error };
     }
     startWander(agent_name: any, { radius = 8, seconds = 60 }: any = {}) {
@@ -1260,14 +1445,35 @@ export class MindServerBridge {
             return null;
         }
     }
-    getBotMemory(agent_name: any) {
+    getBotMemory(agent_name: any, opts: any = {}) {
         if (!this.store)
             return { error: 'Bot memory store is not configured in this bridge.' };
         const name = agent_name ?? this.defaultAgentName();
         if (!name)
             return { error: 'No bot named. Call start_bot first.' };
         try {
-            return { agent: name, memory: this.store.get(name) };
+            const record = this.store.get(name);
+            if (opts?.full)
+                return { agent: name, memory: record };
+            const notes = Array.isArray(record.memory) ? record.memory : [];
+            const evs = Array.isArray(record.events) ? record.events : [];
+            const compact: any = {
+                schema: record.schema,
+                name: record.name,
+                personality: record.personality,
+                currentTask: record.currentTask,
+                memory: notes.slice(-10),
+                meta: record.meta,
+                lastCommand: record.lastCommand,
+                events: evs.slice(-10),
+                createdAt: record.createdAt,
+                updatedAt: record.updatedAt,
+            };
+            if (notes.length > 10)
+                compact.memory_total = notes.length;
+            if (evs.length > 10)
+                compact.events_total = evs.length;
+            return { agent: name, memory: compact };
         }
         catch (e: any) {
             return { error: e.message };
@@ -1326,7 +1532,28 @@ export class MindServerBridge {
         catch { }
         return { status: 'stopped', agent: name };
     }
-    status() {
+    _compactBotOutput(maxLines: number = 15, maxChars: number = 1200) {
+        const tail = this.bot_output.slice(-maxLines);
+        const kept: any[] = [];
+        let used = 0;
+        for (let i = tail.length - 1; i >= 0; i--) {
+            const entry = tail[i];
+            const msg = String(entry?.message ?? '');
+            const remaining = maxChars - used;
+            if (remaining <= 0)
+                break;
+            if (msg.length > remaining) {
+                if (kept.length === 0)
+                    kept.unshift({ ...entry, message: msg.slice(-remaining) });
+                break;
+            }
+            kept.unshift(entry);
+            used += msg.length;
+        }
+        return kept;
+    }
+    status(opts: any = {}) {
+        const full = Boolean(opts?.full_log);
         return {
             mindserver_port: this.mindserver_port,
             mindserver_connected: !!this.socket?.connected,
@@ -1335,10 +1562,10 @@ export class MindServerBridge {
             agents: this.agents,
             default_agent: this.defaultAgentName(),
             child_info: this.child_info,
-            recent_bot_output: this.bot_output.slice(-20),
+            recent_bot_output: full ? this.bot_output.slice(-20) : this._compactBotOutput(15, 1200),
             inbox_unread: this.inbox.filter((i: any) => !i.read && i.kind !== 'noise').length,
             chat_watch: this.chat_watch,
-            recent_events: this.events.slice(-20),
+            recent_events: full ? this.events.slice(-20) : this.events.slice(-10),
             running_jobs: [...this.jobs.values()].filter((j: any) => j.status === 'running').length,
         };
     }
@@ -1387,6 +1614,7 @@ export class MindServerBridge {
         closeSync(log_fd);
         child.on('exit', (code: any) => {
             this.log(`main.js exited with code ${code}; log at ${log_path}`);
+            this._failRunningJobs(username, 'bot_disconnected');
             if (this.child === child) {
                 this.child = null;
             }
@@ -1447,6 +1675,7 @@ export class MindServerBridge {
                         this.store?.addEvent(username, 'started', { reused: true });
                     }
                     catch { }
+                    this.resetStaleRunningPlans(username, 'interrupted');
                     return { status: 'running', reused: true, username, host, port, auth: resolved.auth, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
                 return { status: 'error', error: `${username} is registered but did not join the game. Call bot_status to check.` };
@@ -1467,6 +1696,7 @@ export class MindServerBridge {
                         this.store?.addEvent(username, 'started', { created: true });
                     }
                     catch { }
+                    this.resetStaleRunningPlans(username, 'interrupted');
                     return { status: 'running', reused: false, created: true, username, host, port, auth: resolved.auth, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
                 return { status: 'error', error: `${username} was created but did not join the game. Call bot_status to check.` };
@@ -1492,6 +1722,7 @@ export class MindServerBridge {
                         this.store?.addEvent(username, 'started', { reused: false });
                     }
                     catch { }
+                    this.resetStaleRunningPlans(username, 'interrupted');
                     return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
             }
@@ -1550,3 +1781,4 @@ export class MindServerBridge {
         this.socket = null;
     }
 }
+

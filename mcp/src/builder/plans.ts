@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { atomicWriteJson } from '../memory/semantic.js';
+import { parseBlockAt } from './house.js';
+import { mergeLayers, parseScanBlocks } from '../live/index.js';
 
 export type Vec3Tuple = [number, number, number];
 
@@ -53,6 +55,10 @@ export type PlanStatus = 'saved' | 'running' | 'completed' | 'failed' | 'cancele
 export interface PlanProgress {
     completed: number;
     total: number;
+    current_op_block_index?: number;
+    changed?: number;
+    skipped?: number;
+    failed?: number;
 }
 
 export interface SavedPlan {
@@ -89,6 +95,26 @@ export interface PlanStoreOptions {
     filePath?: string;
     dataDir?: string;
     now?: () => number;
+}
+
+const AIR_BLOCKS = new Set(['air', 'cave_air', 'void_air']);
+const PLACEMENT_FAILURE_RE = /failed to place|could not break|cannot break|don't have any|not in inventory|unbreakable|miningFailureCode|unable to reach|not reach|pathfinding stopped|no path found|path not found/i;
+
+export function isAirBlock(name: string | null | undefined): boolean {
+    return typeof name === 'string' && AIR_BLOCKS.has(name.toLowerCase());
+}
+
+export function blockAlreadyMatches(current: string | null | undefined, target: string): boolean {
+    if (!current) return false;
+    const cur = current.toLowerCase();
+    const tgt = target.toLowerCase();
+    if (isAirBlock(tgt)) return isAirBlock(cur);
+    return cur === tgt;
+}
+
+export function isPlacementFailureResult(result: unknown): boolean {
+    if (typeof result !== 'string' || !result) return false;
+    return PLACEMENT_FAILURE_RE.test(result);
 }
 
 export class PlanStore {
@@ -203,6 +229,21 @@ export class PlanStore {
         this.saveFile();
         return structuredClone(p);
     }
+
+    resetStaleRunningPlans(reason = 'interrupted'): number {
+        let count = 0;
+        const now = this.now();
+        for (const p of this.plans) {
+            if (p.status === 'running') {
+                p.status = 'failed';
+                p.lastError = reason;
+                p.updatedAt = now;
+                count++;
+            }
+        }
+        if (count > 0) this.saveFile();
+        return count;
+    }
 }
 
 interface FillRegion {
@@ -307,9 +348,56 @@ export function expandOpToBlocks(op: PlanOp): BlockPlacement[] {
     return out;
 }
 
+async function scanOpWorldBlocks(bridge: any, agent: string, blocks: BlockPlacement[]): Promise<Map<string, string>> {
+    const known = new Map<string, string>();
+    if (blocks.length <= 1) return known;
+    let x1 = Infinity, y1 = Infinity, z1 = Infinity;
+    let x2 = -Infinity, y2 = -Infinity, z2 = -Infinity;
+    for (const b of blocks) {
+        if (b.x < x1) x1 = b.x;
+        if (b.y < y1) y1 = b.y;
+        if (b.z < z1) z1 = b.z;
+        if (b.x > x2) x2 = b.x;
+        if (b.y > y2) y2 = b.y;
+        if (b.z > z2) z2 = b.z;
+    }
+    const volume = (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1);
+    if (volume > 4096) return known;
+    try {
+        const res = await bridge.runCommand(agent, 'scanBlocks', { x1, y1, z1, x2, y2, z2 }, { timeout_ms: 20000 });
+        if (res?.error) return known;
+        const parsed = parseScanBlocks(res?.result);
+        let results = parsed.layers ? [parsed] : [];
+        if (!results.length && parsed.error && /too large/i.test(parsed.error) && typeof bridge._scanRegion === 'function') {
+            const sub = await bridge._scanRegion(agent, { x1, y1, z1, x2, y2, z2 });
+            results = Array.isArray(sub?.results) ? sub.results : [];
+        }
+        if (!results.length) return known;
+        const merged = mergeLayers(results);
+        const minX = Math.min(...results.map((r: any) => r.origin.x1));
+        const minZ = Math.min(...results.map((r: any) => r.origin.z1));
+        for (const [yKey, rows] of Object.entries(merged)) {
+            const y = Number(yKey);
+            for (let zi = 0; zi < rows.length; zi++) {
+                const row = rows[zi]!;
+                for (let xi = 0; xi < row.length; xi++) {
+                    const name = row[xi];
+                    if (name && name !== 'unloaded' && name !== '?') {
+                        known.set(`${minX + xi},${y},${minZ + zi}`, name);
+                    }
+                }
+            }
+        }
+    } catch {
+        return known;
+    }
+    return known;
+}
+
 export interface ExecutePlanOptions {
     mode?: 'auto' | 'creative' | 'survival';
     resume?: boolean;
+    checkpointEvery?: number;
     isCancelled?: () => boolean;
 }
 
@@ -322,6 +410,9 @@ export interface ExecutePlanResult {
     completed: number;
     total: number;
     blocks_touched: number;
+    changed?: number;
+    skipped?: number;
+    failed?: number;
     error?: string | null;
 }
 
@@ -347,21 +438,86 @@ export async function executePlan(
     }
     let mode = detectCreativeMode(bridge, agent, opts.mode);
     const total = plan.ops.length;
+    const checkpointEvery = Math.max(1, Math.floor(opts.checkpointEvery ?? 10));
     let completed = opts.resume ? Math.min(plan.progress.completed, total) : 0;
+    let currentOpBlockIndex = opts.resume ? Math.max(0, plan.progress.current_op_block_index ?? 0) : 0;
+    let changedTotal = opts.resume ? (plan.progress.changed ?? 0) : 0;
+    let skippedTotal = opts.resume ? (plan.progress.skipped ?? 0) : 0;
+    let failedTotal = opts.resume ? (plan.progress.failed ?? 0) : 0;
     let blocks_touched = 0;
 
-    store.updateProgress(planId, { status: 'running', progress: { completed, total }, lastError: null });
-
-    const runSurvivalOp = async (op: PlanOp): Promise<{ ok: boolean; cancelled?: boolean; touched: number; error?: string }> => {
-        const blocks = expandOpToBlocks(op);
-        let touched = 0;
-        for (const b of blocks) {
-            if (opts.isCancelled?.()) return { ok: false, cancelled: true, touched };
-            const r = await bridge.runCommand(agent, 'placeBlockAt', { type: b.block, x: b.x, y: b.y, z: b.z });
-            if (r?.error) return { ok: false, touched, error: String(r.error) };
-            touched++;
+    const buildProgress = (blockIndex?: number): PlanProgress => {
+        if (mode === 'creative' && skippedTotal === 0 && failedTotal === 0 && blockIndex === undefined) {
+            return { completed, total };
         }
-        return { ok: true, touched };
+        const prog: PlanProgress = { completed, total, changed: changedTotal, skipped: skippedTotal, failed: failedTotal };
+        if (blockIndex !== undefined && blockIndex > 0) prog.current_op_block_index = blockIndex;
+        return prog;
+    };
+
+    store.updateProgress(planId, { status: 'running', progress: buildProgress(currentOpBlockIndex > 0 ? currentOpBlockIndex : undefined), lastError: null });
+    bridge?._touchActivity?.(agent);
+
+    const runSurvivalOp = async (
+        op: PlanOp,
+        startIndex: number
+    ): Promise<{ ok: boolean; cancelled?: boolean; blockIndex: number; changed: number; skipped: number; failed: number; error?: string }> => {
+        const blocks = expandOpToBlocks(op);
+        const remaining = blocks.slice(startIndex);
+        const scanned = await scanOpWorldBlocks(bridge, agent, remaining);
+        let blockAtSupported = true;
+        let opChanged = 0;
+        let opSkipped = 0;
+        let opFailed = 0;
+        let sinceCheckpoint = 0;
+
+        for (let bi = startIndex; bi < blocks.length; bi++) {
+            if (opts.isCancelled?.()) {
+                return { ok: false, cancelled: true, blockIndex: bi, changed: opChanged, skipped: opSkipped, failed: opFailed };
+            }
+            bridge?._touchActivity?.(agent);
+            const b = blocks[bi]!;
+            const key = `${b.x},${b.y},${b.z}`;
+            let current: string | null | undefined = scanned.get(key);
+            if (current === undefined && blockAtSupported) {
+                const probe = await bridge.runCommand(agent, 'blockAt', { x: b.x, y: b.y, z: b.z }, { timeout_ms: 10000 });
+                if (probe?.error) {
+                    blockAtSupported = false;
+                } else {
+                    current = parseBlockAt(probe?.result);
+                }
+            }
+            if (blockAlreadyMatches(current, b.block)) {
+                opSkipped++;
+                skippedTotal++;
+                sinceCheckpoint++;
+                if (sinceCheckpoint >= checkpointEvery) {
+                    sinceCheckpoint = 0;
+                    store.updateProgress(planId, { status: 'running', progress: buildProgress(bi + 1) });
+                }
+                continue;
+            }
+            const r = await bridge.runCommand(agent, 'placeBlockAt', { type: b.block, x: b.x, y: b.y, z: b.z });
+            if (r?.error) {
+                opFailed++;
+                failedTotal++;
+                return { ok: false, blockIndex: bi, changed: opChanged, skipped: opSkipped, failed: opFailed, error: String(r.error) };
+            }
+            if (isPlacementFailureResult(r?.result)) {
+                opFailed++;
+                failedTotal++;
+            } else {
+                opChanged++;
+                changedTotal++;
+                scanned.set(key, b.block);
+            }
+            sinceCheckpoint++;
+            if (sinceCheckpoint >= checkpointEvery) {
+                sinceCheckpoint = 0;
+                store.updateProgress(planId, { status: 'running', progress: buildProgress(bi + 1) });
+            }
+        }
+        return { ok: true, blockIndex: blocks.length, changed: opChanged, skipped: opSkipped, failed: opFailed };
     };
 
     const runCreativeOp = async (op: PlanOp): Promise<{ ok: boolean; cancelled?: boolean; fallback?: boolean; touched: number; error?: string }> => {
@@ -369,6 +525,7 @@ export async function executePlan(
         let touched = 0;
         for (const r of regions) {
             if (opts.isCancelled?.()) return { ok: false, cancelled: true, touched };
+            bridge?._touchActivity?.(agent);
             const res = await bridge.fillBlocksSafe(agent, {
                 type: r.block,
                 x1: r.x1, y1: r.y1, z1: r.z1,
@@ -389,34 +546,66 @@ export async function executePlan(
 
     for (let i = completed; i < total; i++) {
         if (opts.isCancelled?.()) {
-            store.updateProgress(planId, { status: 'canceled', progress: { completed, total } });
-            return { ok: false, status: 'canceled', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched };
+            store.updateProgress(planId, { status: 'canceled', progress: buildProgress(currentOpBlockIndex) });
+            return {
+                ok: false, status: 'canceled', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched,
+                ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
+            };
         }
         const op = plan.ops[i]!;
-        let stepRes: { ok: boolean; cancelled?: boolean; fallback?: boolean; touched: number; error?: string };
+        let stepOk = false;
+        let stepCancelled = false;
+        let stepError: string | undefined;
+        let resumeIndex = currentOpBlockIndex;
+
         if (mode === 'creative') {
-            stepRes = await runCreativeOp(op);
-            if (stepRes.fallback) {
+            const cRes = await runCreativeOp(op);
+            if (cRes.fallback) {
                 mode = 'survival';
-                stepRes = await runSurvivalOp(op);
+                const sRes = await runSurvivalOp(op, resumeIndex);
+                stepOk = sRes.ok;
+                stepCancelled = Boolean(sRes.cancelled);
+                stepError = sRes.error;
+                resumeIndex = sRes.blockIndex;
+                blocks_touched += sRes.changed;
+            } else {
+                stepOk = cRes.ok;
+                stepCancelled = Boolean(cRes.cancelled);
+                stepError = cRes.error;
+                blocks_touched += cRes.touched;
             }
         } else {
-            stepRes = await runSurvivalOp(op);
+            const sRes = await runSurvivalOp(op, resumeIndex);
+            stepOk = sRes.ok;
+            stepCancelled = Boolean(sRes.cancelled);
+            stepError = sRes.error;
+            resumeIndex = sRes.blockIndex;
+            blocks_touched += sRes.changed;
         }
-        blocks_touched += stepRes.touched;
-        if (stepRes.cancelled) {
-            store.updateProgress(planId, { status: 'canceled', progress: { completed, total } });
-            return { ok: false, status: 'canceled', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched };
+
+        if (stepCancelled) {
+            store.updateProgress(planId, { status: 'canceled', progress: buildProgress(resumeIndex) });
+            return {
+                ok: false, status: 'canceled', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched,
+                ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
+            };
         }
-        if (!stepRes.ok) {
-            const errMsg = stepRes.error ?? 'plan operation failed';
-            store.updateProgress(planId, { status: 'failed', progress: { completed, total }, lastError: errMsg });
-            return { ok: false, status: 'failed', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched, error: errMsg };
+        if (!stepOk) {
+            const errMsg = stepError ?? 'plan operation failed';
+            store.updateProgress(planId, { status: 'failed', progress: buildProgress(resumeIndex), lastError: errMsg });
+            return {
+                ok: false, status: 'failed', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched, error: errMsg,
+                ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
+            };
         }
         completed = i + 1;
-        store.updateProgress(planId, { status: 'running', progress: { completed, total } });
+        currentOpBlockIndex = 0;
+        store.updateProgress(planId, { status: 'running', progress: buildProgress() });
     }
 
-    store.updateProgress(planId, { status: 'completed', progress: { completed, total }, lastError: null });
-    return { ok: true, status: 'completed', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched };
+    store.updateProgress(planId, { status: 'completed', progress: buildProgress(), lastError: null });
+    return {
+        ok: true, status: 'completed', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched,
+        ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
+    };
 }
