@@ -13,3 +13,4 @@ export * from './brain/index.js';
 export * from './execution/index.js';
 export * from './bridge/index.js';
 export * from './server/index.js';
+export * as swarm from './swarm/index.js';

@@ -1,3 +1,4 @@
+import { registerSwarmTools } from './tools/swarm.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import path from 'node:path';
 import { MemoryManager } from '../memory/index.js';
@@ -72,6 +73,7 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
     registerCommandTools(ctx);
     registerCombatTools(ctx);
     registerBuildingTools(ctx);
+    registerSwarmTools(ctx);
 
     registerDynamicTools().catch(() => { });
 
