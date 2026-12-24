@@ -8,9 +8,11 @@ import { BotStore } from '../store/index.js';
 import { parseBlockChangeLine, RecentBlockChanges } from '../world/events.js';
 import { buildHouse as buildHouseByHand } from '../builder/house.js';
 import { PlanStore, executePlan } from '../builder/plans.js';
-import { inspectShelter, findNearestSavedPlace, scanBoxToMap } from '../builder/shelter.js';
-const URGENT_LIFECYCLE_EVENTS = new Set(['bot_disconnected', 'bot_restarted', 'hurt', 'bot_died', 'respawn']);
-import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, fleeTarget, inventoryPickupDelta, } from '../live/index.js';
+import { inspectShelter, findNearestSavedPlace } from '../builder/shelter.js';
+import { URGENT_LIFECYCLE_EVENTS, LifecycleEventBuffer, buildUrgentChatPayload, buildIdleHint, readSemanticFacts } from './lifecycle_events.js';
+import { findSafeFleeTarget, reactToDamage, reactToGameHurt } from './reflexes.js';
+import { captureScreenshot } from './vision.js';
+import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, inventoryPickupDelta, } from '../live/index.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
 const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -41,9 +43,7 @@ export class MindServerBridge {
     _seq: number;
     last_activity_at: Record<string, number>;
     in_flight_commands: Record<string, number>;
-    _lifecycle_events: Map<string, Array<{ seq: number; type: string; agent: string; detail: any; at: string }>>;
-    _lifecycle_cursor: Map<string, number>;
-    _lifecycle_seq: number;
+    _lifecycle_buffer: LifecycleEventBuffer;
     _log_offset: number;
     _log_timer: any;
     log_poll_ms: number;
@@ -80,9 +80,7 @@ export class MindServerBridge {
         this._seq = 0;
         this.last_activity_at = {};
         this.in_flight_commands = {};
-        this._lifecycle_events = new Map();
-        this._lifecycle_cursor = new Map();
-        this._lifecycle_seq = 0;
+        this._lifecycle_buffer = new LifecycleEventBuffer(30);
         this._prev_states = {};
         this._state_at = {};
         this._dead_latched = new Set();
@@ -446,57 +444,24 @@ export class MindServerBridge {
             this.last_activity_at[name] = Date.now();
     }
     _readSemanticFacts(agent?: string | null): any[] {
-        if (!agent) return [];
-        const dataDir = this.store?.dir ? path.dirname(this.store.dir) : path.join(path.dirname(path.resolve(process.argv[1] ?? 'mcp/server.js')), 'data');
-        const file = path.join(dataDir, 'bots', agent + '.memory.json');
-        if (!existsSync(file)) return [];
-        try {
-            const raw = JSON.parse(readFileSync(file, 'utf8'));
-            return Array.isArray(raw?.facts) ? raw.facts : Array.isArray(raw) ? raw : [];
-        } catch {
-            return [];
-        }
+        const dataDir = this.store?.dir
+            ? path.dirname(this.store.dir)
+            : path.join(path.dirname(path.resolve(process.argv[1] ?? 'mcp/server.js')), 'data');
+        return readSemanticFacts(dataDir, agent);
     }
     _nearestSavedPlace(agent?: string | null, pos?: any) {
         if (!agent || !pos) return null;
         return findNearestSavedPlace(this._readSemanticFacts(agent), pos, 8);
     }
     _buildIdleHint(agent?: string | null, state?: any) {
-        const hint: any = {};
+        let plans: any[] = [];
         if (agent) {
-            try {
-                const plans = this._planStore(agent).list({ includeOps: false });
-                const pending = plans.find((p: any) => p.status !== 'completed' && (p.progress?.completed ?? 0) < (p.progress?.total ?? 0));
-                if (pending) {
-                    hint.unfinished_plan = { id: pending.id, name: pending.name, completed: pending.progress?.completed ?? 0, total: pending.progress?.total ?? 0 };
-                }
-            } catch { }
+            try { plans = this._planStore(agent).list({ includeOps: false }); } catch { }
         }
-        const hp = state?.gameplay?.health;
-        const food = state?.gameplay?.food;
-        if ((typeof hp === 'number' && hp < 12) || (typeof food === 'number' && food < 14)) {
-            hint.needs_recovery = { health: hp ?? null, food: food ?? null };
-        }
-        const tod = state?.world?.timeOfDay;
-        if ((tod === 'night' || (typeof tod === 'number' && tod >= 13000 && tod <= 23000)) && !state?.surroundings?.indoors) {
-            hint.night_outdoors = true;
-        }
-        if (!Object.keys(hint).length) {
-            hint.free_to_propose_activity = true;
-        }
-        return hint;
+        return buildIdleHint(plans, state);
     }
     _hasPendingUrgentEvents(agent?: string | null): boolean {
-        if (agent) {
-            const list = this._lifecycle_events.get(agent) ?? [];
-            const cursor = this._lifecycle_cursor.get(agent) ?? 0;
-            return list.some(ev => ev.seq > cursor && URGENT_LIFECYCLE_EVENTS.has(ev.type));
-        }
-        for (const [key, list] of this._lifecycle_events.entries()) {
-            const cursor = this._lifecycle_cursor.get(key) ?? 0;
-            if (list.some(ev => ev.seq > cursor && URGENT_LIFECYCLE_EVENTS.has(ev.type))) return true;
-        }
-        return false;
+        return this._lifecycle_buffer.hasPendingUrgent(agent);
     }
     onScenarioChange(fn: (scenario: string, reason: string, agent: string) => void) {
         this.scenario_listeners.push(fn);
@@ -506,66 +471,18 @@ export class MindServerBridge {
         for (const w of waiters) w();
     }
     _recordLifecycleEvent(type: any, agent: any, detail: any, at: string) {
-        let normalized: string | null = null;
-        if (type === 'bot_disconnected' || type === 'bot_restarted' || type === 'hurt' || type === 'flee' || type === 'bot_died' || type === 'respawn')
-            normalized = type;
-        else if (type === 'bot_damaged' || type === 'game_hurt')
-            normalized = 'hurt';
-        else if (type === 'game_died')
-            normalized = 'bot_died';
-        else if (type === 'game_respawn')
-            normalized = 'respawn';
-        else if (type === 'knockback_reaction')
-            normalized = 'flee';
-        if (!normalized)
-            return;
         const key = String(agent ?? this.defaultAgentName() ?? '*');
-        const list = this._lifecycle_events.get(key) ?? [];
-        list.push({ seq: ++this._lifecycle_seq, type: normalized, agent: key, detail: detail ?? null, at });
-        if (list.length > 30)
-            list.splice(0, list.length - 30);
-        this._lifecycle_events.set(key, list);
+        const normalized = this._lifecycle_buffer.record(type, key, detail, at);
+        if (!normalized) return;
         if (normalized === 'hurt' || normalized === 'bot_died') {
             for (const fn of this.scenario_listeners) {
                 try { fn('combat', normalized, key); } catch { }
             }
         }
-        if (URGENT_LIFECYCLE_EVENTS.has(normalized))
-            this._wakeWaiters();
+        if (URGENT_LIFECYCLE_EVENTS.has(normalized)) this._wakeWaiters();
     }
     _drainLifecycleEvents(agent?: string | null) {
-        const out: Array<{ type: string; agent: string; detail: any; at: string }> = [];
-        if (agent) {
-            const list = this._lifecycle_events.get(agent) ?? [];
-            const cursor = this._lifecycle_cursor.get(agent) ?? 0;
-            let maxSeq = cursor;
-            for (const ev of list) {
-                if (ev.seq > cursor) {
-                    out.push({ type: ev.type, agent: ev.agent, detail: ev.detail, at: ev.at });
-                    if (ev.seq > maxSeq)
-                        maxSeq = ev.seq;
-                }
-            }
-            if (maxSeq > cursor)
-                this._lifecycle_cursor.set(agent, maxSeq);
-            return out;
-        }
-        const all: Array<{ seq: number; type: string; agent: string; detail: any; at: string }> = [];
-        for (const [key, list] of this._lifecycle_events.entries()) {
-            const cursor = this._lifecycle_cursor.get(key) ?? 0;
-            let maxSeq = cursor;
-            for (const ev of list) {
-                if (ev.seq > cursor) {
-                    all.push(ev);
-                    if (ev.seq > maxSeq)
-                        maxSeq = ev.seq;
-                }
-            }
-            if (maxSeq > cursor)
-                this._lifecycle_cursor.set(key, maxSeq);
-        }
-        all.sort((a, b) => a.seq - b.seq);
-        return all.map(({ type, agent: ag, detail, at }) => ({ type, agent: ag, detail, at }));
+        return this._lifecycle_buffer.drain(agent);
     }
     resetStaleRunningPlans(agent_name?: string | null, reason: string = 'bot_disconnected') {
         const names = new Set<string>();
@@ -757,87 +674,10 @@ export class MindServerBridge {
         return true;
     }
     _maybeReactToDamage(name: any, detail: any) {
-        if (!this.chat_watch)
-            return;
-        const botNames = new Set(this.agents.filter((a: any) => a.in_game).map((a: any) => a.name));
-        const source = (detail?.possible_sources ?? []).find((s: any) => !botNames.has(s));
-        if (!source)
-            return;
-        const now = Date.now();
-        if (now - (this._kb_last?.[name] ?? 0) < 3000)
-            return;
-        (this._kb_last ??= {})[name] = now;
-        void (async () => {
-            try {
-                const r = await this.fleeFrom(name, { player: source });
-                this._pushEvent('knockback_reaction', name, { source, fled_to: r.flee_to ?? null, ok: r.moved ?? false, error: r.error ?? null });
-            }
-            catch (e: any) {
-                this._pushEvent('knockback_reaction', name, { source, error: e?.message ?? String(e) });
-            }
-        })().catch(() => { });
+        reactToDamage(this, name, detail);
     }
     _maybeReactToGameHurt(name: any, gev: any) {
-        if (!this.chat_watch || !name) return;
-        const now = Date.now();
-        const times = ((this._hurt_times ??= {})[name] ??= []).filter((t: number) => now - t < 4000);
-        times.push(now);
-        this._hurt_times[name] = times;
-        if (now - (this._cover_last?.[name] ?? 0) < 3000) return;
-        const state = this.states[name];
-        const pos = state?.gameplay?.position ?? gev?.at ?? null;
-        const from = gev?.from ?? null;
-        const health = typeof gev?.health === 'number' ? gev.health : (typeof state?.gameplay?.health === 'number' ? state.gameplay.health : null);
-        const indoors = Boolean(state?.surroundings?.indoors);
-        const threatAbove = Boolean(from && pos && typeof from.y === 'number' && typeof pos.y === 'number' && from.y > pos.y + 2);
-        if (threatAbove && !indoors && pos) {
-            (this._cover_last ??= {})[name] = now;
-            void (async () => {
-                try {
-                    let target: [number, number, number] | null = null;
-                    const saved = this._nearestSavedPlace(name, pos);
-                    if (saved && saved.distance <= 48) {
-                        target = saved.pos;
-                    } else {
-                        const cx = Math.floor(pos.x), cy = Math.floor(pos.y), cz = Math.floor(pos.z);
-                        const grid = await scanBoxToMap(this, name, cx - 6, cy - 1, cz - 6, cx + 6, cy + 5, cz + 6);
-                        let bestD = Infinity;
-                        for (let x = cx - 6; x <= cx + 6; x++) {
-                            for (let z = cz - 6; z <= cz + 6; z++) {
-                                const fl = grid.get(x + ',' + (cy - 1) + ',' + z);
-                                const b0 = grid.get(x + ',' + cy + ',' + z);
-                                const b1 = grid.get(x + ',' + (cy + 1) + ',' + z);
-                                if (!fl || fl === 'air' || fl === 'water' || fl === 'lava') continue;
-                                if ((b0 && b0 !== 'air' && b0 !== 'cave_air') || (b1 && b1 !== 'air' && b1 !== 'cave_air')) continue;
-                                let covered = false;
-                                for (let ry = cy + 2; ry <= cy + 4; ry++) {
-                                    const rb = grid.get(x + ',' + ry + ',' + z);
-                                    if (rb && rb !== 'air' && rb !== 'cave_air' && rb !== 'water' && rb !== 'lava') { covered = true; break; }
-                                }
-                                if (covered) {
-                                    const d = Math.hypot(x - cx, z - cz);
-                                    if (d < bestD) { bestD = d; target = [x, cy, z]; }
-                                }
-                            }
-                        }
-                    }
-                    if (target) {
-                        const res = await this.runCommand(name, 'goTo', { target: { block_loc: target }, closeness: 1, no_dig: true }, { timeout_ms: 20000 });
-                        this._pushEvent('flee', name, { reason: 'aerial_threat_cover', threat_pos: from, cover_target: target, ok: !res.error, error: res.error ?? null });
-                    }
-                } catch { }
-            })().catch(() => { });
-            return;
-        }
-        if (!threatAbove && from && pos && ((health !== null && health <= 8) || times.length >= 2)) {
-            (this._cover_last ??= {})[name] = now;
-            void (async () => {
-                try {
-                    const r = await this.fleeFrom(name, { x: from.x, y: from.y, z: from.z });
-                    this._pushEvent('flee', name, { reason: 'ground_threat_evade', threat_pos: from, fled_to: r.flee_to ?? null, ok: r.moved ?? false, error: r.error ?? null });
-                } catch { }
-            })().catch(() => { });
-        }
+        reactToGameHurt(this, name, gev);
     }
     _surfaceChat(entry: any) {
         if (entry.kind !== 'player_chat' || !entry.from)
@@ -891,31 +731,7 @@ export class MindServerBridge {
         const timed_out = found.length === 0 && !wokenByEvent;
         const nearest_place = this._nearestSavedPlace(targetAgent, agentState?.gameplay?.position);
         if (wokenByEvent) {
-            const compactEvents = events.map((ev: any) => {
-                const d = ev.detail ?? {};
-                const item: any = { type: ev.type, at: ev.at };
-                if (d.by !== undefined) item.by = d.by;
-                if (d.from !== undefined) item.threat_pos = d.from;
-                if (d.health !== undefined) item.health = d.health;
-                else if (d.to_health !== undefined) item.health = d.to_health;
-                if (d.reason !== undefined) item.reason = d.reason;
-                if (d.possible_sources !== undefined) item.possible_sources = d.possible_sources;
-                return item;
-            });
-            const isCombat = events.some((ev: any) => ev.type === 'hurt' || ev.type === 'bot_died');
-            const pos = agentState?.gameplay?.position ?? null;
-            const health = agentState?.gameplay?.health ?? null;
-            const urgent: any = {
-                woken_by_event: true,
-                timed_out: false,
-                scenario: isCombat ? 'combat' : 'lifecycle',
-                events: compactEvents,
-            };
-            if (pos) urgent.pos = pos;
-            if (health !== null && health !== undefined) urgent.health = health;
-            if (nearest_place) urgent.nearest_place = nearest_place;
-            if (unread > 0) urgent.unread = unread;
-            return urgent;
+            return buildUrgentChatPayload({ events, agentState, nearestPlace: nearest_place, unread });
         }
         const res: any = {
             messages: found,
@@ -1066,68 +882,7 @@ export class MindServerBridge {
         return { agent, plan: { id: plan.id, name: plan.name, status: plan.status, progress: plan.progress, op_count: plan.ops.length } };
     }
     async takeScreenshot(agent_name: any, opts: any = {}) {
-        const agent = agent_name ?? this.defaultAgentName();
-        if (!agent) return { ok: false, error: 'No agent in game.' };
-        try {
-            if (!this.socket?.connected) await this.connect(2500);
-        } catch (e: any) {
-            return { ok: false, agent, error: e?.message ?? 'MindServer not reachable.' };
-        }
-        const quality = typeof opts?.quality === 'number' && opts.quality > 0 && opts.quality <= 1 ? opts.quality : 0.65;
-        const payload: any = { quality };
-        if (Array.isArray(opts?.look_at) && opts.look_at.length >= 3) payload.look_at = opts.look_at.slice(0, 3).map(Number);
-        if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
-            payload.yaw = opts.yaw;
-            payload.pitch = opts.pitch;
-        }
-        const view: any = await new Promise((resolve) => {
-            try {
-                this.socket.timeout(13000).emit('capture-view', agent, payload, (err: any, res: any) => {
-                    if (err) resolve({ status: 'view timeout' });
-                    else resolve(res ?? { status: 'empty view' });
-                });
-            } catch (e: any) {
-                resolve({ status: e?.message ?? 'capture failed' });
-            }
-        });
-        const state = this.states[agent] ?? null;
-        const indoors = state?.surroundings ? Boolean(state.surroundings.indoors) : undefined;
-        const pos = view?.pos ?? state?.gameplay?.position ?? null;
-        const rawFrame = view?.frame;
-        if (!rawFrame) {
-            return {
-                ok: false,
-                agent,
-                error: String(view?.status ?? 'camera returned no frame'),
-                pos,
-                indoors,
-            };
-        }
-        const buf = Buffer.isBuffer(rawFrame)
-            ? rawFrame
-            : rawFrame instanceof ArrayBuffer
-                ? Buffer.from(new Uint8Array(rawFrame))
-                : ArrayBuffer.isView(rawFrame)
-                    ? Buffer.from(rawFrame.buffer, rawFrame.byteOffset, rawFrame.byteLength)
-                    : Buffer.from(rawFrame);
-        const dir = path.join(repo_root, 'mcp', 'data', 'screenshots');
-        mkdirSync(dir, { recursive: true });
-        const fileName = `${String(agent).replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now()}.jpg`;
-        const filePath = path.join(dir, fileName);
-        writeFileSync(filePath, buf);
-        return {
-            ok: true,
-            agent,
-            pos,
-            yaw: view?.yaw ?? null,
-            pitch: view?.pitch ?? null,
-            looking_at: view?.looking_at ?? null,
-            indoors,
-            image_path: filePath,
-            image_bytes: buf.length,
-            mime_type: 'image/jpeg',
-            base64: buf.toString('base64'),
-        };
+        return captureScreenshot(this, repo_root, agent_name, opts);
     }
     async inspectShelter(agent_name: any, opts: any = {}) {
         const agent = agent_name ?? this.defaultAgentName();
@@ -1526,26 +1281,7 @@ export class MindServerBridge {
         const state = await this.getState(agent, 2500);
         if (state?.error)
             return { error: state.error };
-        const botPos = state.gameplay.position;
-        let target = fleeTarget(botPos, threat_pos, 16);
-        const dx0 = target.x - botPos.x, dz0 = target.z - botPos.z;
-        const angles = [0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9];
-        for (const ang of angles) {
-            const cos = Math.cos(ang), sin = Math.sin(ang);
-            const cand = { x: Math.floor(botPos.x + dx0 * cos - dz0 * sin), y: Math.floor(botPos.y), z: Math.floor(botPos.z + dx0 * sin + dz0 * cos) };
-            const probe = await this.runCommand(agent, 'blockAt', { x: cand.x, y: cand.y - 1, z: cand.z }, { timeout_ms: 4000 });
-            if (probe?.error) break;
-            const m = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(probe?.result ?? ""));
-            const bname = m?.[1] ?? "";
-            if (bname && bname !== "water" && bname !== "lava" && bname !== "air") {
-                const feet = await this.runCommand(agent, "blockAt", { x: cand.x, y: cand.y, z: cand.z }, { timeout_ms: 4000 });
-                const fm = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(feet?.result ?? ""));
-                if (!fm?.[1] || (fm[1] !== "water" && fm[1] !== "lava")) {
-                    target = cand;
-                    break;
-                }
-            }
-        }
+        const target = await findSafeFleeTarget(this, agent, state.gameplay.position, threat_pos, 16);
         const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0, no_dig: true }, { timeout_ms: 30000 });
         return { agent, threat: threat_pos, flee_to: target, moved: !res.error, error: res.error };
     }
