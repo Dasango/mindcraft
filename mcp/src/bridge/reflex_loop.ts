@@ -1,3 +1,5 @@
+import { System1Controller, type System1Digest } from '../brain/bt.js';
+
 type EnvLike = Record<string, string | undefined>;
 
 export interface ReflexOptions {
@@ -94,6 +96,7 @@ export class IdleReflexLoop {
     timer: ReturnType<typeof setInterval> | null = null;
     stopped = false;
     ticking = false;
+    system1: System1Controller;
 
     constructor(bridge: ReflexBridge, opts: ReflexOptions = {}) {
         this.bridge = bridge;
@@ -108,6 +111,7 @@ export class IdleReflexLoop {
         this.rescueCooldownMs = opts.rescueCooldownMs ?? 8000;
         this.now = opts.now ?? (() => Date.now());
         this.log = opts.log ?? ((m) => console.error(m));
+        this.system1 = new System1Controller({ now: this.now });
     }
 
     start() {
@@ -123,6 +127,7 @@ export class IdleReflexLoop {
         if (this.timer) clearInterval(this.timer);
         this.timer = null;
         this.bots.clear();
+        this.system1.clear();
     }
 
     private bot(name: string): BotReflexState {
@@ -195,6 +200,11 @@ export class IdleReflexLoop {
         return (this.bridge.in_flight_commands?.[name] ?? 0) > 0;
     }
 
+    getSystem1Status(agent?: string): System1Digest | System1Digest[] {
+        if (agent) return this.system1.getDigest(agent, this.bridge.states?.[agent]);
+        return this.system1.listDigests(this.bridge.states);
+    }
+
     async tick() {
         if (!this.enabled || this.stopped || this.ticking) return;
         this.ticking = true;
@@ -242,6 +252,11 @@ export class IdleReflexLoop {
                 }
             }
             if (b.wetTicks > 0) return;
+        }
+
+        if (b.acting === 0 && !b.rescuing && !this.commandInFlight(name) && isBotIdle(state) && !this.jobRunning(name)) {
+            const btStatus = await this.system1.tick(name, state, this.bridge);
+            if (btStatus === 'success' && this.system1.getDigest(name, state).active_branch === 'evade_hazard') return;
         }
 
         if (!this.wanderEnabled) return;

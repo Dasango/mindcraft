@@ -1,3 +1,4 @@
+import { executeGoapPlan, planGoap } from '../../brain/goap.js';
 import { z } from 'zod';
 import { commandsToToolSchemas } from '../../schemas/tools.js';
 import { agentParam, err, ok, type ToolContext } from './context.js';
@@ -96,6 +97,38 @@ export function registerCommandTools(ctx: ToolContext): void {
         const succeeded = results.filter((r: any) => r.ok).length;
         const failed = results.length - succeeded;
         return ok({ ok: failed === 0, count: results.length, succeeded, failed, results });
+    }, 'core');
+
+    register('solve_goal', {
+        description: 'System 1 zero-token GOAP prerequisite solver and BT status (mode: plan | execute | status).',
+        inputSchema: {
+            agent: agentParam,
+            mode: z.enum(['plan', 'execute', 'status']).optional().describe('plan: compute prerequisite chain; execute: run chain; status: System 1 BT digest.'),
+            item: z.string().optional().describe('Target Minecraft item ID for GOAP (e.g. stone_pickaxe, oak_fence, furnace).'),
+            count: z.number().int().min(1).max(256).optional().describe('Desired item count (default 1).'),
+            equip: z.boolean().optional().describe('Equip target item after crafting/obtaining.'),
+        },
+        annotations: { readOnlyHint: false, openWorldHint: true },
+    }, async ({ agent, mode = 'plan', item, count = 1, equip }: any) => {
+        const target = agent ?? bridge.defaultAgentName();
+        if (mode === 'status') {
+            const digest = ctx.reflex?.getSystem1Status ? ctx.reflex.getSystem1Status(agent) : null;
+            return ok({ system1_active: Boolean(ctx.reflex), status: digest });
+        }
+        if (!item) return err('solve_goal requires item when mode is plan or execute.');
+        if (!target) return err('No active bot found.');
+        if (mode === 'execute') {
+            const res = await executeGoapPlan(bridge, target, { item, count, equip: Boolean(equip) });
+            return res.ok ? ok(res) : ok(res);
+        }
+        const st = await bridge.getState(target, 2500);
+        if (st?.error) return err(st.error);
+        const nearbyBlocks: string[] = Array.isArray(st?.surroundings?.blocks) ? st.surroundings.blocks : [];
+        const plan = planGoap({ item, count, equip: Boolean(equip) }, st?.inventory?.counts ?? {}, {
+            hasNearbyTable: nearbyBlocks.includes('crafting_table'),
+            hasNearbyFurnace: nearbyBlocks.includes('furnace'),
+        });
+        return ok(plan);
     }, 'core');
 }
 

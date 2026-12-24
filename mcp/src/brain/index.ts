@@ -7,3 +7,5 @@ export * from './helpers.js';
 export * from './loop.js';
 export * from './tool_registry.js';
 export * from './reactive.js';
+export * from './bt.js';
+export * from './goap.js';
