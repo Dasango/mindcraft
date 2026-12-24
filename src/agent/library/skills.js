@@ -4194,6 +4194,10 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     // this search is the scout: it only marks its landings on farmland. Charging for them here makes it look
     // all over a field for a cheaper way and run out of its half second, and then the next search digs
     intactMovements.trampleCost = 0;
+    if (no_dig) {
+        intactMovements.allow1by1towers = false;
+        intactMovements.scafoldingBlocks = [];
+    }
     // and where that way comes down on farmland, which breaks it and its crop, a way that leaves no trace:
     // nothing dug, nothing placed, no landing on farmland. Such a way is often a long one, round by a gate or
     // a ladder, where one bed jumped off would be shorter. Asked for only by a path that would trample:

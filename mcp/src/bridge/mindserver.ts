@@ -8,6 +8,9 @@ import { BotStore } from '../store/index.js';
 import { parseBlockChangeLine, RecentBlockChanges } from '../world/events.js';
 import { buildHouse as buildHouseByHand } from '../builder/house.js';
 import { PlanStore, executePlan } from '../builder/plans.js';
+import { inspectShelter, findNearestSavedPlace, scanBoxToMap } from '../builder/shelter.js';
+const URGENT_LIFECYCLE_EVENTS = new Set(['bot_disconnected', 'bot_restarted', 'hurt', 'bot_died', 'respawn']);
+const FLYING_HOSTILES = new Set(['phantom', 'ghast', 'blaze', 'vex', 'breeze']);
 import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, fleeTarget, inventoryPickupDelta, } from '../live/index.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
 const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -20,6 +23,7 @@ export class MindServerBridge {
     disconnect_wait_ms?: number;
     disconnect_orphan_ms?: number;
     _kb_last?: Record<string, number>;
+    _cover_last?: Record<string, number>;
     _socket_factory: any;
     socket: any;
     agents: any[];
@@ -272,11 +276,13 @@ export class MindServerBridge {
                 if (!opts?.include_modes)
                     delete base.modes;
                 const events = this._drainLifecycleEvents(name);
+                const nearest_place = this._nearestSavedPlace(name, state.gameplay?.position);
                 return {
                     ...base,
                     recent_block_changes: this.block_changes?.recentStructured?.(name) ?? [],
                     players_nearby: state.nearby?.playerPositions ?? [],
                     indoors: Boolean(state.surroundings?.indoors),
+                    ...(nearest_place ? { nearest_place } : {}),
                     ...(events.length ? { events } : {}),
                 };
             }
@@ -437,12 +443,73 @@ export class MindServerBridge {
         if (name)
             this.last_activity_at[name] = Date.now();
     }
+    _readSemanticFacts(agent?: string | null): any[] {
+        if (!agent) return [];
+        const dataDir = this.store?.dir ? path.dirname(this.store.dir) : path.join(path.dirname(path.resolve(process.argv[1] ?? 'mcp/server.js')), 'data');
+        const file = path.join(dataDir, 'bots', agent + '.memory.json');
+        if (!existsSync(file)) return [];
+        try {
+            const raw = JSON.parse(readFileSync(file, 'utf8'));
+            return Array.isArray(raw?.facts) ? raw.facts : Array.isArray(raw) ? raw : [];
+        } catch {
+            return [];
+        }
+    }
+    _nearestSavedPlace(agent?: string | null, pos?: any) {
+        if (!agent || !pos) return null;
+        return findNearestSavedPlace(this._readSemanticFacts(agent), pos, 8);
+    }
+    _buildIdleHint(agent?: string | null, state?: any) {
+        const hint: any = {};
+        if (agent) {
+            try {
+                const plans = this._planStore(agent).list({ includeOps: false });
+                const pending = plans.find((p: any) => p.status !== 'completed' && (p.progress?.completed ?? 0) < (p.progress?.total ?? 0));
+                if (pending) {
+                    hint.unfinished_plan = { id: pending.id, name: pending.name, completed: pending.progress?.completed ?? 0, total: pending.progress?.total ?? 0 };
+                }
+            } catch { }
+        }
+        const hp = state?.gameplay?.health;
+        const food = state?.gameplay?.food;
+        if ((typeof hp === 'number' && hp < 12) || (typeof food === 'number' && food < 14)) {
+            hint.needs_recovery = { health: hp ?? null, food: food ?? null };
+        }
+        const tod = state?.world?.timeOfDay;
+        if ((tod === 'night' || (typeof tod === 'number' && tod >= 13000 && tod <= 23000)) && !state?.surroundings?.indoors) {
+            hint.night_outdoors = true;
+        }
+        if (!Object.keys(hint).length) {
+            hint.free_to_propose_activity = true;
+        }
+        return hint;
+    }
+    _hasPendingUrgentEvents(agent?: string | null): boolean {
+        if (agent) {
+            const list = this._lifecycle_events.get(agent) ?? [];
+            const cursor = this._lifecycle_cursor.get(agent) ?? 0;
+            return list.some(ev => ev.seq > cursor && URGENT_LIFECYCLE_EVENTS.has(ev.type));
+        }
+        for (const [key, list] of this._lifecycle_events.entries()) {
+            const cursor = this._lifecycle_cursor.get(key) ?? 0;
+            if (list.some(ev => ev.seq > cursor && URGENT_LIFECYCLE_EVENTS.has(ev.type))) return true;
+        }
+        return false;
+    }
+    _wakeWaiters() {
+        const waiters = this._chat_waiters.splice(0);
+        for (const w of waiters) w();
+    }
     _recordLifecycleEvent(type: any, agent: any, detail: any, at: string) {
         let normalized: string | null = null;
-        if (type === 'bot_disconnected' || type === 'bot_restarted' || type === 'hurt' || type === 'flee')
+        if (type === 'bot_disconnected' || type === 'bot_restarted' || type === 'hurt' || type === 'flee' || type === 'bot_died' || type === 'respawn')
             normalized = type;
-        else if (type === 'bot_damaged')
+        else if (type === 'bot_damaged' || type === 'game_hurt')
             normalized = 'hurt';
+        else if (type === 'game_died')
+            normalized = 'bot_died';
+        else if (type === 'game_respawn')
+            normalized = 'respawn';
         else if (type === 'knockback_reaction')
             normalized = 'flee';
         if (!normalized)
@@ -453,6 +520,8 @@ export class MindServerBridge {
         if (list.length > 30)
             list.splice(0, list.length - 30);
         this._lifecycle_events.set(key, list);
+        if (URGENT_LIFECYCLE_EVENTS.has(normalized))
+            this._wakeWaiters();
     }
     _drainLifecycleEvents(agent?: string | null) {
         const out: Array<{ type: string; agent: string; detail: any; at: string }> = [];
@@ -617,7 +686,9 @@ export class MindServerBridge {
             }
             const gev = parseGameEventLine(line);
             if (gev) {
-                this._pushEvent(gev.type, gev.agent, { by: gev.by, health: gev.health, message: gev.message, at: gev.at ?? null, from: gev.from ?? null, source: 'game' });
+                this._pushEvent(gev.type, gev.agent, { attacker: gev.by, by: gev.by, health: gev.health, message: gev.message, at: gev.at ?? null, from: gev.from ?? null, source: 'game' });
+                if (gev.type === 'game_hurt')
+                    this._maybeReactToGameHurt(gev.agent, gev);
                 found++;
                 continue;
             }
@@ -696,6 +767,52 @@ export class MindServerBridge {
             }
         })().catch(() => { });
     }
+    _maybeReactToGameHurt(name: any, gev: any) {
+        if (!this.chat_watch || !name || !gev?.by) return;
+        const attacker = String(gev.by).toLowerCase();
+        if (!FLYING_HOSTILES.has(attacker)) return;
+        const state = this.states[name];
+        if (state?.surroundings?.indoors) return;
+        const now = Date.now();
+        if (now - (this._cover_last?.[name] ?? 0) < 4000) return;
+        (this._cover_last ??= {})[name] = now;
+        void (async () => {
+            try {
+                const pos = state?.gameplay?.position ?? gev.at;
+                let target: [number, number, number] | null = null;
+                const saved = this._nearestSavedPlace(name, pos);
+                if (saved && saved.distance <= 48) {
+                    target = saved.pos;
+                } else if (pos) {
+                    const cx = Math.floor(pos.x), cy = Math.floor(pos.y), cz = Math.floor(pos.z);
+                    const grid = await scanBoxToMap(this, name, cx - 6, cy - 1, cz - 6, cx + 6, cy + 5, cz + 6);
+                    let bestD = Infinity;
+                    for (let x = cx - 6; x <= cx + 6; x++) {
+                        for (let z = cz - 6; z <= cz + 6; z++) {
+                            const fl = grid.get(x + "," + (cy - 1) + "," + z);
+                            const b0 = grid.get(x + "," + cy + "," + z);
+                            const b1 = grid.get(x + "," + (cy + 1) + "," + z);
+                            if (!fl || fl === "air" || fl === "water" || fl === "lava") continue;
+                            if ((b0 && b0 !== "air" && b0 !== "cave_air") || (b1 && b1 !== "air" && b1 !== "cave_air")) continue;
+                            let covered = false;
+                            for (let ry = cy + 2; ry <= cy + 4; ry++) {
+                                const rb = grid.get(x + "," + ry + "," + z);
+                                if (rb && rb !== "air" && rb !== "cave_air" && rb !== "water" && rb !== "lava") { covered = true; break; }
+                            }
+                            if (covered) {
+                                const d = Math.hypot(x - cx, z - cz);
+                                if (d < bestD) { bestD = d; target = [x, cy, z]; }
+                            }
+                        }
+                    }
+                }
+                if (target) {
+                    const res = await this.runCommand(name, 'goTo', { target: { block_loc: target }, closeness: 1, no_dig: true }, { timeout_ms: 20000 });
+                    this._pushEvent('flee', name, { reason: 'flying_mob_cover', attacker, cover_target: target, ok: !res.error, error: res.error ?? null });
+                }
+            } catch { }
+        })().catch(() => { });
+    }
     _surfaceChat(entry: any) {
         if (entry.kind !== 'player_chat' || !entry.from)
             return;
@@ -719,8 +836,9 @@ export class MindServerBridge {
         const deadline = Date.now() + Math.max(0, timeout_ms);
         this._ensureLogTimer();
         this._pollSpawnLog();
+        const initialTarget = agent_name ?? this.defaultAgentName();
         let found = pick();
-        while (!found.length && Date.now() < deadline) {
+        while (!found.length && !this._hasPendingUrgentEvents(initialTarget) && Date.now() < deadline) {
             await new Promise((resolve: any) => {
                 const t = setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now())));
                 this._chat_waiters.push(() => { clearTimeout(t); resolve(); });
@@ -731,7 +849,6 @@ export class MindServerBridge {
         for (const i of found)
             i.read = true;
         const unread = this.inbox.filter((i: any) => i.kind === 'player_chat' && !i.read).length;
-        const timed_out = found.length === 0;
         const targetAgent = agent_name ?? found[found.length - 1]?.agent ?? this.defaultAgentName();
         const agentState = targetAgent ? this.states[targetAgent] : null;
         const inGame = this.agents.some((a: any) => (!targetAgent || a.name === targetAgent) && a.in_game) || Boolean(agentState && !agentState.error);
@@ -744,11 +861,16 @@ export class MindServerBridge {
             .filter((j: any) => j.status === 'running' && (!targetAgent || j.agent === targetAgent))
             .map((j: any) => ({ id: j.id, name: j.name, status: j.status, started_at: j.started_at }));
         const events = this._drainLifecycleEvents(targetAgent);
+        const wokenByEvent = found.length === 0 && events.some((ev: any) => URGENT_LIFECYCLE_EVENTS.has(ev.type));
+        const timed_out = found.length === 0 && !wokenByEvent;
+        const nearest_place = this._nearestSavedPlace(targetAgent, agentState?.gameplay?.position);
         const res: any = {
             messages: found,
             unread,
             timed_out,
         };
+        if (wokenByEvent)
+            res.woken_by_event = true;
         if (timed_out && inGame)
             res.continue = true;
         if (events.length)
@@ -757,12 +879,16 @@ export class MindServerBridge {
             res.speaker_pos = speaker_pos;
         if (indoors !== undefined)
             res.indoors = indoors;
+        if (nearest_place)
+            res.nearest_place = nearest_place;
         if (recent_block_changes.length)
             res.recent_block_changes = recent_block_changes;
         if (active_jobs.length || !timed_out)
             res.active_jobs = active_jobs;
         if (!timed_out && players_nearby.length)
             res.players_nearby = players_nearby;
+        if (timed_out && inGame && active_jobs.length === 0)
+            res.idle_hint = this._buildIdleHint(targetAgent, agentState);
         return res;
     }
     getInbox(agent_name: any, { unread_only = false, include_noise = false }: any = {}) {
@@ -887,6 +1013,12 @@ export class MindServerBridge {
         const store = this._planStore(agent);
         const plan = store.save({ id: input.id, name: input.name, ops: input.ops });
         return { agent, plan: { id: plan.id, name: plan.name, status: plan.status, progress: plan.progress, op_count: plan.ops.length } };
+    }
+    async inspectShelter(agent_name: any, opts: any = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent)
+            return { error: 'No agent. Call start_bot first.' };
+        return inspectShelter(this, agent, opts ?? {});
     }
     listPlans(agent_name: any, opts: any = {}) {
         const agent = agent_name ?? this.defaultAgentName() ?? 'default';
@@ -1279,7 +1411,26 @@ export class MindServerBridge {
         const state = await this.getState(agent, 2500);
         if (state?.error)
             return { error: state.error };
-        const target = fleeTarget(state.gameplay.position, threat_pos, 16);
+        const botPos = state.gameplay.position;
+        let target = fleeTarget(botPos, threat_pos, 16);
+        const dx0 = target.x - botPos.x, dz0 = target.z - botPos.z;
+        const angles = [0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9];
+        for (const ang of angles) {
+            const cos = Math.cos(ang), sin = Math.sin(ang);
+            const cand = { x: Math.floor(botPos.x + dx0 * cos - dz0 * sin), y: Math.floor(botPos.y), z: Math.floor(botPos.z + dx0 * sin + dz0 * cos) };
+            const probe = await this.runCommand(agent, 'blockAt', { x: cand.x, y: cand.y - 1, z: cand.z }, { timeout_ms: 4000 });
+            if (probe?.error) break;
+            const m = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(probe?.result ?? ""));
+            const bname = m?.[1] ?? "";
+            if (bname && bname !== "water" && bname !== "lava" && bname !== "air") {
+                const feet = await this.runCommand(agent, "blockAt", { x: cand.x, y: cand.y, z: cand.z }, { timeout_ms: 4000 });
+                const fm = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(feet?.result ?? ""));
+                if (!fm?.[1] || (fm[1] !== "water" && fm[1] !== "lava")) {
+                    target = cand;
+                    break;
+                }
+            }
+        }
         const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0, no_dig: true }, { timeout_ms: 30000 });
         return { agent, threat: threat_pos, flee_to: target, moved: !res.error, error: res.error };
     }

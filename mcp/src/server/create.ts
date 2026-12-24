@@ -405,6 +405,19 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         const res = await bridge.executePlan(agent, id, { mode, resume });
         return res.error && !res.ok ? err(res.error) : ok(res);
     });
+    register('inspect_shelter', {
+        description: 'Inspect a shelter or region (0 LLM tokens) and return exact roof_holes, wall_gaps, enclosed status, doors, and lighting.',
+        inputSchema: {
+            agent: agentParam,
+            from: z.tuple([z.number(), z.number(), z.number()]).optional(),
+            to: z.tuple([z.number(), z.number(), z.number()]).optional(),
+            center: z.tuple([z.number(), z.number(), z.number()]).optional(),
+            radius: z.number().int().min(2).max(10).optional(),
+            height: z.number().int().min(3).max(8).optional(),
+            max_samples: z.number().int().min(1).max(50).optional(),
+        },
+        annotations: { readOnlyHint: true },
+    }, async ({ agent, from, to, center, radius, height, max_samples }: any) => ok(await bridge.inspectShelter(agent, { from, to, center, radius, height, max_samples })));
     register('list_plans', {
         description: 'List saved blueprints and progress for a bot (compact summary; pass include_ops:true to inspect operations).',
         inputSchema: {

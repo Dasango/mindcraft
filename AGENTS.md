@@ -168,3 +168,8 @@ See `mcp/TODOS.md` (local, git-ignored) for the current open list, by priority: 
 - `mcp/TODOS.md` — open TODOs only (local, git-ignored).
 - Old full roadmap with verification logs: `git show 2f27c93:mcp/TODOS.md`.
 - Working with OpenCode: use it to run tests or read the repo, but always verify its `git diff`, `git status` and the test results yourself; never trust its self-report.
+
+## Recent src/ & Host Notes
+
+- src/agent/library/skills.js (goToGoal): when no_dig: true, also set intactMovements.allow1by1towers = false and intactMovements.scafoldingBlocks = [] so non-destructive fleeing/navigation never places scaffolding pillars.
+- Host behavior: trust nearest_place.at_place in get_state/wait_for_chat before claiming to be at a saved location; call inspect_shelter after building or editing a shelter to fix roof_holes and wall_gaps; when wait_for_chat returns idle_hint with no active task, proactively pick or suggest a concrete survival, building, or decorating activity instead of staying idle.
