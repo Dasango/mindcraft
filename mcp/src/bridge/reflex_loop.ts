@@ -1,3 +1,4 @@
+import { HumanPolishController } from './human_polish.js';
 import { System1Controller, type System1Digest } from '../brain/bt.js';
 
 type EnvLike = Record<string, string | undefined>;
@@ -97,6 +98,7 @@ export class IdleReflexLoop {
     stopped = false;
     ticking = false;
     system1: System1Controller;
+    humanPolish: HumanPolishController;
 
     constructor(bridge: ReflexBridge, opts: ReflexOptions = {}) {
         this.bridge = bridge;
@@ -112,6 +114,7 @@ export class IdleReflexLoop {
         this.now = opts.now ?? (() => Date.now());
         this.log = opts.log ?? ((m) => console.error(m));
         this.system1 = new System1Controller({ now: this.now });
+        this.humanPolish = new HumanPolishController(this.now);
     }
 
     start() {
@@ -128,6 +131,7 @@ export class IdleReflexLoop {
         this.timer = null;
         this.bots.clear();
         this.system1.clear();
+        this.humanPolish.clear();
     }
 
     private bot(name: string): BotReflexState {

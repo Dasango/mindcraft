@@ -1,3 +1,4 @@
+import { ChatCadenceGuard } from './human_polish.js';
 import { spawn, execSync } from 'node:child_process';
 import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
@@ -63,6 +64,7 @@ export class MindServerBridge {
     _idle_timer: any;
     _external_log_path: string | null;
     block_changes: RecentBlockChanges;
+    chat_cadence: ChatCadenceGuard;
     constructor(options: any = {}) {
         this.mindserver_port = options.mindserverPort ?? 8080;
         this.env = options.env ?? process.env;
@@ -96,6 +98,7 @@ export class MindServerBridge {
         this.event_listeners = [];
         this.scenario_listeners = [];
         this.block_changes = new RecentBlockChanges({ max: 15, ttl_ms: 30000 });
+        this.chat_cadence = new ChatCadenceGuard({ minIntervalMs: options.chatMinIntervalMs ?? 1500, duplicateWindowMs: options.chatDuplicateWindowMs ?? 12000 });
         this.log_poll_ms = options.logPollMs ?? 250;
         this._chat_waiters = [];
         this._public_recent = new Map();

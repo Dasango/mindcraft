@@ -186,3 +186,13 @@ npm run typecheck
 npm run build
 npm test
 ```
+---
+
+## 9. Dual-Brain Architecture Modules
+
+- `mcp/src/brain/bt.ts`, `mcp/src/brain/goap.ts` — Deterministic System 1 Behavior Tree + GOAP prerequisite planner (`solve_goal`).
+- `mcp/src/builder/dsl.ts`, `grounding.ts`, `scaffolding.ts` — Parametric 3D architectural DSL compiler, terrain grounding skirts, and ephemeral scaffold teardown (`build_architecture`).
+- `mcp/src/swarm/blackboard.ts`, `dag.ts`, `depot.ts` — Non-chat swarm Blackboard with 3D spatial locks, DAG task scheduler, and Depot Chest logistics (`swarm_orchestrate`, `swarm_depot`).
+- `mcp/src/perception/structural_verifier.ts` — Deterministic 3D structural verifier (`verify_structure`).
+- `mcp/src/memory/hdkg.ts`, `agentic_cache.ts` — CoALA procedural tier with Hierarchical Directed Knowledge Graph and verified plan cache.
+- `mcp/src/bridge/human_polish.ts` — Language-agnostic gaze target selector, idle micro-shifts, and structural outgoing chat cadence guard.

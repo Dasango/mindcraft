@@ -105,3 +105,14 @@ All paths relative to `mcp/`:
 - `mcp/README.md` — Setup, harness configs, dynamic scenarios, architecture diagram, and environment variables.
 - `mcp/TODOS.md` — Local open TODOs (git-ignored).
 - `mcp/REFACTOR_PLAN.md` — Local refactor notes (git-ignored).
+---
+
+## Dual-Brain Architecture (`feat/dual-brain-architecture`)
+
+All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit test files, door-closing untouched, `MINDCRAFT_BRAIN=0` zero-API-key compatible):
+
+1. **Phase 1 — System 1 BT + GOAP (`mcp/src/brain/bt.ts`, `mcp/src/brain/goap.ts`)**: Deterministic zero-token Behavior Tree (hazard avoidance, critical health evasion, auto-eat, stuck recovery, night awareness) ticked inside `IdleReflexLoop`, plus backward-chaining GOAP prerequisite planner/executor exposed via `solve_goal`.
+2. **Phase 2 — Parametric 3D DSL + Grounding + Ephemeral Scaffolding (`mcp/src/builder/dsl.ts`, `grounding.ts`, `scaffolding.ts`)**: Named-part architectural DSL compiled into strict bottom-up `y`-ascending layers with BOM and support validation, terrain heightmap foundation skirts, and reverse-order ephemeral scaffold teardown via `build_architecture`.
+3. **Phase 3 — Swarm DAG + Blackboard + Depot (`mcp/src/swarm/blackboard.ts`, `dag.ts`, `depot.ts`)**: Non-chat multi-agent coordination with TTL 3D spatial zone locks, role/capability DAG scheduler with stall detection, and shared depot chest logistics via `swarm_orchestrate` and `swarm_depot`.
+4. **Phase 4 — 3D Structural Verifier + CoALA/HDKG/AgenticCache (`mcp/src/perception/structural_verifier.ts`, `mcp/src/memory/hdkg.ts`, `agentic_cache.ts`)**: Live 3D per-layer structural audit (`verify_structure`) plus CoALA-aligned 4-tier memory with Hierarchical Directed Knowledge Graph and procedural plan caching.
+5. **Phase 5 — Language-Agnostic Human Polish (`mcp/src/bridge/human_polish.ts`)**: Natural gaze target selection, subtle idle micro-shifts, cadence jitter helpers, and structural outgoing chat cadence/duplicate suppression guard.
