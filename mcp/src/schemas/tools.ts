@@ -94,7 +94,8 @@ export function paramToZod(param: CommandParamSpec): z.ZodTypeAny {
             break;
         case 'ItemCounts':
             schema = z.record(z.string(), z.number().int().positive())
-                .refine(v => Object.keys(v).length > 0, 'must carry at least one item');
+                .refine(v => Object.keys(v).length > 0, 'must carry at least one item')
+                .describe('Item counts object, e.g. {"oak_log": 16, "stone_axe": 1}.');
             break;
         case 'Target':
             return targetToZod(param);

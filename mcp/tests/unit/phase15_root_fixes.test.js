@@ -127,11 +127,12 @@ test('executePlan in survival skips already-air and matching cells, tracks skipp
             resume: true,
             checkpointEvery: 1,
         });
-        assert.equal(second.ok, true);
-        assert.equal(second.status, 'completed');
+        assert.equal(second.ok, false);
+        assert.equal(second.status, 'partial');
         assert.equal(second.skipped, 2);
         assert.equal(second.changed, 2);
         assert.equal(second.failed, 1);
+        assert.equal(second.failed_count, 1);
         assert.deepEqual(placed.map(p => p.x), [2, 3, 4]);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });

@@ -2,11 +2,73 @@ import { z } from 'zod';
 import { commandsToToolSchemas } from '../../schemas/tools.js';
 import { agentParam, err, ok, type ToolContext } from './context.js';
 
+const DYNAMIC_DESCRIPTION_OVERRIDES: Record<string, string> = {
+    say: 'Send a brief, natural, human-like Minecraft chat message in the player\'s language. Never narrate coordinates, phase numbers, or robotic status dumps.',
+    givePlayer: 'Give items to a player. Pass items as {"oak_log": 16, "stone_axe": 1} (or item_name + num via run_command/batch_actions).',
+    craftRecipe: 'Craft a recipe and verify inventory increased (returns error if ingredients are missing or craft produced 0 items).',
+    collectBlocks: 'Gather blocks of a type. Auto-crafts and equips basic tools from carried materials when possible, or reports missing tools.',
+};
+
+const batchItemSchema = z.object({
+    agent: z.string().min(1).describe('Target bot name.'),
+    command: z.string().min(1).optional().describe('Command or high-level action (e.g. collectBlocks, craftRecipe, goTo, givePlayer, say, execute_plan, get_state).'),
+    tool: z.string().min(1).optional().describe('Alias for command.'),
+    params: z.record(z.string(), z.unknown()).optional(),
+    timeout_ms: z.number().int().nonnegative().optional(),
+    background: z.boolean().optional(),
+});
+
+async function runBatchItem(bridge: any, item: any) {
+    const cmd = item.command ?? item.tool;
+    if (!cmd) return { agent: item.agent, command: '', ok: false, error: 'Missing command or tool name.' };
+    const params = item.params ?? {};
+    try {
+        if (cmd === 'execute_plan') {
+            const planId = String(params.id ?? params.plan_id ?? '');
+            if (!planId) return { agent: item.agent, command: cmd, ok: false, error: 'execute_plan requires params.id.' };
+            if (item.background !== false) {
+                const job = bridge.startExecutePlanJob(item.agent, planId, { mode: params.mode, resume: params.resume });
+                return job?.error ? { agent: item.agent, command: cmd, ok: false, error: job.error } : { agent: item.agent, command: cmd, ok: true, job };
+            }
+            const res = await bridge.executePlan(item.agent, planId, { mode: params.mode, resume: params.resume });
+            return { agent: item.agent, command: cmd, ok: Boolean(res?.ok), result: res, ...(res?.error ? { error: res.error } : {}) };
+        }
+        if (cmd === 'save_plan') {
+            const saved = bridge.savePlan(item.agent, params);
+            if (!params.execute) return { agent: item.agent, command: cmd, ok: true, result: saved };
+            if (item.background !== false) {
+                const job = bridge.startExecutePlanJob(item.agent, saved.plan.id, { mode: params.mode });
+                return job?.error ? { agent: item.agent, command: cmd, ok: false, error: job.error } : { agent: item.agent, command: cmd, ok: true, result: saved, job };
+            }
+            const res = await bridge.executePlan(item.agent, saved.plan.id, { mode: params.mode });
+            return { agent: item.agent, command: cmd, ok: Boolean(res?.ok), result: { ...saved, execution: res }, ...(res?.error ? { error: res.error } : {}) };
+        }
+        if (cmd === 'get_state') {
+            const st = await bridge.getState(item.agent, 2500, params);
+            return st?.error ? { agent: item.agent, command: cmd, ok: false, error: st.error } : { agent: item.agent, command: cmd, ok: true, result: st };
+        }
+        if (cmd === 'equip_best_weapon') {
+            const r = await bridge.equipBestWeapon(item.agent);
+            return r?.error ? { agent: item.agent, command: cmd, ok: false, error: r.error } : { agent: item.agent, command: cmd, ok: true, result: r };
+        }
+        if (item.background) {
+            const job = bridge.startJob(item.agent, cmd, params, item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms });
+            return { agent: item.agent, command: cmd, ok: true, job };
+        }
+        const res = await bridge.runCommand(item.agent, cmd, params, item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms });
+        return res.error
+            ? { agent: item.agent, command: cmd, ok: false, error: res.error }
+            : { agent: item.agent, command: cmd, ok: true, result: res.result };
+    } catch (e: any) {
+        return { agent: item.agent, command: cmd, ok: false, error: e?.message ?? String(e) };
+    }
+}
+
 export function registerCommandTools(ctx: ToolContext): void {
     const { bridge, register } = ctx;
 
     register('run_command', {
-        description: 'Run any bot command by name with structured params (pass background:true for async job).',
+        description: 'Run any MindCraft bot command by name with structured params (pass background:true for async job). Covers all rare commands not shown in the active scenario.',
         inputSchema: {
             agent: agentParam,
             name: z.string().min(1),
@@ -21,6 +83,19 @@ export function registerCommandTools(ctx: ToolContext): void {
         }
         const res = await bridge.runCommand(agent, name, params ?? {}, timeout_ms === undefined ? {} : { timeout_ms });
         return res.error ? err(res.error) : ok({ result: res.result });
+    }, 'core');
+
+    register('batch_actions', {
+        description: 'Execute multiple per-bot actions concurrently in one call (supports any command plus execute_plan, save_plan, get_state, equip_best_weapon). Use to coordinate 2-8 bots in parallel with zero idle gaps.',
+        inputSchema: {
+            actions: z.array(batchItemSchema).min(1).max(16),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ actions }: any) => {
+        const results = await Promise.all(actions.map((item: any) => runBatchItem(bridge, item)));
+        const succeeded = results.filter((r: any) => r.ok).length;
+        const failed = results.length - succeeded;
+        return ok({ ok: failed === 0, count: results.length, succeeded, failed, results });
     }, 'core');
 }
 
@@ -41,8 +116,9 @@ export function createDynamicToolsRegistrar(
             let added = false;
             for (const tool of commandsToToolSchemas(spec)) {
                 const inputSchema = 'agent' in tool.inputSchema ? tool.inputSchema : { ...tool.inputSchema, agent: agentParam };
+                const description = DYNAMIC_DESCRIPTION_OVERRIDES[tool.name] ?? tool.description;
                 const addedOne = register(tool.name, {
-                    description: tool.description,
+                    description,
                     inputSchema,
                     annotations: tool.annotations,
                 }, async (args: any) => {

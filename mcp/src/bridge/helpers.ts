@@ -8,6 +8,24 @@ export const DEFAULT_USERNAME = 'andy';
 export const REQUIRED_NODE_MAJOR = 20;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 55000;
 
+export function resolveCommandTimeout(name: string, params: Record<string, unknown> = {}, explicitTimeout?: number): number {
+    if (typeof explicitTimeout === 'number' && Number.isFinite(explicitTimeout) && explicitTimeout >= 0) {
+        return explicitTimeout;
+    }
+    if (name === 'collectBlocks') {
+        const num = typeof params?.num === 'number' && Number.isFinite(params.num) ? Math.max(1, params.num) : 1;
+        return Math.min(600000, Math.max(120000, 60000 + num * 8000));
+    }
+    if (name === 'smeltItem') {
+        const num = typeof params?.num === 'number' && Number.isFinite(params.num) ? Math.max(1, params.num) : 1;
+        return Math.min(300000, Math.max(90000, 30000 + num * 12000));
+    }
+    if (name === 'goTo') {
+        return 90000;
+    }
+    return DEFAULT_COMMAND_TIMEOUT_MS;
+}
+
 export function parseInventoryText(text: unknown): Record<string, number> {
     const counts: Record<string, number> = {};
     for (const m of String(text ?? '').matchAll(/^- (\w+): (\d+)$/gm)) counts[m[1]!] = Number(m[2]);
@@ -93,6 +111,7 @@ export interface StartBotInput {
     port?: number | string | null;
     lan_address?: string | null;
     username?: string;
+    agent?: string;
     minecraft_version?: string;
 }
 
@@ -132,7 +151,9 @@ export function resolveStartInput(input: StartBotInput = {}, env: Record<string,
         return needsInput(['port'], `No usable port was provided for host ${host}. Ask the user for the port shown on the Minecraft "Open to LAN" screen (the address looks like host:port, for example 192.168.1.42:55916), then call start_bot again with lan_address "${host}:<port>". Do not guess a port.`);
     const numericPort = Number(port);
 
-    let username = input.username ?? undefined;
+    if (input.username && input.agent && String(input.username).trim() !== String(input.agent).trim())
+        return { ok: false, error: 'Conflicting username "' + input.username + '" and agent "' + input.agent + '". Pass only one.' };
+    let username = input.username ?? input.agent ?? undefined;
     if (username === undefined && auth === 'microsoft') {
         if (env.MINDCRAFT_USERNAME) username = String(env.MINDCRAFT_USERNAME);
         else
@@ -177,6 +198,25 @@ export function sanitizeCommandParams(name: string, params: Record<string, unkno
             if (!rn || INVALID_GENERIC_ITEMS.has(rn) || !/^[a-z0-9_]+$/.test(rn))
                 return { error: 'Invalid recipe_name ' + JSON.stringify(clean.recipe_name) + ': use a specific Minecraft item name (e.g. oak_planks, furnace).' };
             clean.recipe_name = rn;
+        }
+    }
+    if (name === 'givePlayer') {
+        if (!clean.player_name && typeof clean.player === 'string' && clean.player.trim()) {
+            clean.player_name = clean.player.trim();
+            delete clean.player;
+        }
+        if (!clean.items || typeof clean.items !== 'object' || Array.isArray(clean.items)) {
+            const itemName = typeof clean.item_name === 'string' ? clean.item_name.trim()
+                : typeof clean.item === 'string' ? clean.item.trim() : '';
+            const rawCount = clean.num ?? clean.count ?? 1;
+            const count = typeof rawCount === 'number' && Number.isFinite(rawCount) ? Math.max(1, Math.round(rawCount)) : 1;
+            if (itemName) {
+                clean.items = { [itemName]: count };
+                delete clean.item_name;
+                delete clean.item;
+                delete clean.num;
+                delete clean.count;
+            }
         }
     }
     return { params: clean };

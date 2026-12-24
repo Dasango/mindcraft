@@ -50,7 +50,7 @@ export interface BlocksPlanOp {
 
 export type PlanOp = FillPlanOp | ClearPlanOp | BoxPlanOp | BlocksPlanOp;
 
-export type PlanStatus = 'saved' | 'running' | 'completed' | 'failed' | 'canceled';
+export type PlanStatus = 'saved' | 'running' | 'completed' | 'partial' | 'failed' | 'canceled';
 
 export interface PlanProgress {
     completed: number;
@@ -98,7 +98,8 @@ export interface PlanStoreOptions {
 }
 
 const AIR_BLOCKS = new Set(['air', 'cave_air', 'void_air']);
-const PLACEMENT_FAILURE_RE = /failed to place|could not break|cannot break|don't have any|not in inventory|unbreakable|miningFailureCode|unable to reach|not reach|pathfinding stopped|no path found|path not found/i;
+const PLACEMENT_FAILURE_RE = /failed to place|cannot place|cannot reach|could not break|cannot break|don't have any|not in inventory|unbreakable|miningFailureCode|unable to reach|not reach|pathfinding stopped|no path found|path not found|obstructed by|out of reach/i;
+const MISSING_MATERIAL_RE = /don't have any|not in inventory|no .* left/i;
 
 export function isAirBlock(name: string | null | undefined): boolean {
     return typeof name === 'string' && AIR_BLOCKS.has(name.toLowerCase());
@@ -330,7 +331,9 @@ export function expandOpToRegions(op: PlanOp): FillRegion[] {
 
 export function expandOpToBlocks(op: PlanOp): BlockPlacement[] {
     if (op.op === 'blocks') {
-        return op.blocks.map(b => ({ x: Math.floor(b.x), y: Math.floor(b.y), z: Math.floor(b.z), block: b.block }));
+        const out = op.blocks.map(b => ({ x: Math.floor(b.x), y: Math.floor(b.y), z: Math.floor(b.z), block: b.block }));
+        out.sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z);
+        return out;
     }
     const regions = expandOpToRegions(op);
     const map = new Map<string, BlockPlacement>();
@@ -413,15 +416,46 @@ export interface ExecutePlanResult {
     changed?: number;
     skipped?: number;
     failed?: number;
-    error?: string | null;
+    failed_count?: number;
+    remaining_blocks?: number;
+    stopped_at_y?: number;
+    missing_materials?: Record<string, number>;
+    preflight_missing?: Record<string, number>;
+    error?: string;
+}
+
+export function computeRequiredMaterials(ops: PlanOp[], fromOpIndex = 0, fromBlockIndex = 0): Record<string, number> {
+    const req: Record<string, number> = {};
+    for (let i = fromOpIndex; i < ops.length; i++) {
+        const blocks = expandOpToBlocks(ops[i]!);
+        const start = i === fromOpIndex ? fromBlockIndex : 0;
+        for (let bi = start; bi < blocks.length; bi++) {
+            const b = blocks[bi]!;
+            if (!isAirBlock(b.block)) {
+                req[b.block] = (req[b.block] ?? 0) + 1;
+            }
+        }
+    }
+    return req;
+}
+
+function diffMissingMaterials(needed: Record<string, number>, have: Record<string, number>): Record<string, number> {
+    const missing: Record<string, number> = {};
+    for (const [block, count] of Object.entries(needed)) {
+        if (isAirBlock(block) || count <= 0) continue;
+        const short = count - (have[block] ?? 0);
+        if (short > 0) missing[block] = short;
+    }
+    return missing;
 }
 
 export function detectCreativeMode(bridge: any, agent: string, requested?: 'auto' | 'creative' | 'survival'): 'creative' | 'survival' {
     if (requested === 'creative') return 'creative';
     if (requested === 'survival') return 'survival';
     const st = bridge?.states?.[agent];
-    const gm = String(st?.gameplay?.gamemode ?? st?.gameplay?.gameMode ?? '').toLowerCase();
-    if (gm === 'creative' || st?.modes?.cheat === true) return 'creative';
+    const gm = String(st?.gameplay?.gamemode ?? '').toLowerCase();
+    if (gm === 'creative') return 'creative';
+    if (st?.modes?.cheat === true) return 'creative';
     return 'survival';
 }
 
@@ -434,7 +468,7 @@ export async function executePlan(
 ): Promise<ExecutePlanResult> {
     const plan = store.get(planId);
     if (!plan) {
-        return { ok: false, status: 'failed', mode: 'survival', plan_id: planId, completed: 0, total: 0, blocks_touched: 0, error: `No plan "${planId}".` };
+        return { ok: false, status: 'failed', mode: 'survival', plan_id: planId, completed: 0, total: 0, blocks_touched: 0, error: 'No plan "' + planId + '".' };
     }
     let mode = detectCreativeMode(bridge, agent, opts.mode);
     const total = plan.ops.length;
@@ -445,6 +479,23 @@ export async function executePlan(
     let skippedTotal = opts.resume ? (plan.progress.skipped ?? 0) : 0;
     let failedTotal = opts.resume ? (plan.progress.failed ?? 0) : 0;
     let blocks_touched = 0;
+    const failedBlocks: Record<string, number> = {};
+    let preflightMissing: Record<string, number> = {};
+    let stoppedAtY: number | undefined;
+    let remainingBlocks = 0;
+
+    if (mode === 'survival') {
+        try { await bridge?._maybeAutoEat?.(agent); } catch { }
+        try {
+            if (typeof bridge?._inventoryCounts === 'function') {
+                const inv = await bridge._inventoryCounts(agent);
+                if (inv && !inv.error && inv.counts) {
+                    const req = computeRequiredMaterials(plan.ops, completed, currentOpBlockIndex);
+                    preflightMissing = diffMissingMaterials(req, inv.counts);
+                }
+            }
+        } catch { }
+    }
 
     const buildProgress = (blockIndex?: number): PlanProgress => {
         if (mode === 'creative' && skippedTotal === 0 && failedTotal === 0 && blockIndex === undefined) {
@@ -455,13 +506,35 @@ export async function executePlan(
         return prog;
     };
 
+    const countRemaining = (opIdx: number, blockIdx: number): number => {
+        let rem = 0;
+        for (let oi = opIdx; oi < total; oi++) {
+            const len = expandOpToBlocks(plan.ops[oi]!).length;
+            rem += oi === opIdx ? Math.max(0, len - blockIdx) : len;
+        }
+        return rem;
+    };
+
+    const computeFinalMissing = async (): Promise<Record<string, number>> => {
+        if (Object.keys(failedBlocks).length === 0) return {};
+        try {
+            if (typeof bridge?._inventoryCounts === 'function') {
+                const inv = await bridge._inventoryCounts(agent);
+                if (inv && !inv.error && inv.counts) {
+                    return diffMissingMaterials(failedBlocks, inv.counts);
+                }
+            }
+        } catch { }
+        return { ...failedBlocks };
+    };
+
     store.updateProgress(planId, { status: 'running', progress: buildProgress(currentOpBlockIndex > 0 ? currentOpBlockIndex : undefined), lastError: null });
     bridge?._touchActivity?.(agent);
 
     const runSurvivalOp = async (
         op: PlanOp,
         startIndex: number
-    ): Promise<{ ok: boolean; cancelled?: boolean; blockIndex: number; changed: number; skipped: number; failed: number; error?: string }> => {
+    ): Promise<{ ok: boolean; cancelled?: boolean; layerStopped?: boolean; stoppedAtY?: number; blockIndex: number; changed: number; skipped: number; failed: number; error?: string }> => {
         const blocks = expandOpToBlocks(op);
         const remaining = blocks.slice(startIndex);
         const scanned = await scanOpWorldBlocks(bridge, agent, remaining);
@@ -471,13 +544,44 @@ export async function executePlan(
         let opFailed = 0;
         let sinceCheckpoint = 0;
 
+        let currentLayerY: number | null = blocks[startIndex]?.y ?? null;
+        let layerStartIndex = startIndex;
+        let layerTotal = 0;
+        let layerFailed = 0;
+        let layerMissingMaterial = false;
+
+        const shouldGateLayer = (): boolean => {
+            if (layerFailed <= 0) return false;
+            return layerMissingMaterial || layerFailed >= 2 || (layerTotal > 0 && layerFailed / layerTotal >= 0.15);
+        };
+
         for (let bi = startIndex; bi < blocks.length; bi++) {
+            const b = blocks[bi]!;
+            if (currentLayerY !== null && b.y !== currentLayerY) {
+                if (shouldGateLayer()) {
+                    return {
+                        ok: false,
+                        layerStopped: true,
+                        stoppedAtY: currentLayerY,
+                        blockIndex: layerStartIndex,
+                        changed: opChanged,
+                        skipped: opSkipped,
+                        failed: opFailed,
+                        error: 'Stopped before layer y=' + b.y + ' because layer y=' + currentLayerY + ' has ' + layerFailed + ' unfinished block(s).',
+                    };
+                }
+                currentLayerY = b.y;
+                layerStartIndex = bi;
+                layerTotal = 0;
+                layerFailed = 0;
+                layerMissingMaterial = false;
+            }
             if (opts.isCancelled?.()) {
                 return { ok: false, cancelled: true, blockIndex: bi, changed: opChanged, skipped: opSkipped, failed: opFailed };
             }
+            layerTotal++;
             bridge?._touchActivity?.(agent);
-            const b = blocks[bi]!;
-            const key = `${b.x},${b.y},${b.z}`;
+            const key = b.x + ',' + b.y + ',' + b.z;
             let current: string | null | undefined = scanned.get(key);
             if (current === undefined && blockAtSupported) {
                 const probe = await bridge.runCommand(agent, 'blockAt', { x: b.x, y: b.y, z: b.z }, { timeout_ms: 10000 });
@@ -501,11 +605,17 @@ export async function executePlan(
             if (r?.error) {
                 opFailed++;
                 failedTotal++;
+                layerFailed++;
+                if (!isAirBlock(b.block)) failedBlocks[b.block] = (failedBlocks[b.block] ?? 0) + 1;
+                if (MISSING_MATERIAL_RE.test(String(r.error))) layerMissingMaterial = true;
                 return { ok: false, blockIndex: bi, changed: opChanged, skipped: opSkipped, failed: opFailed, error: String(r.error) };
             }
             if (isPlacementFailureResult(r?.result)) {
                 opFailed++;
                 failedTotal++;
+                layerFailed++;
+                if (!isAirBlock(b.block)) failedBlocks[b.block] = (failedBlocks[b.block] ?? 0) + 1;
+                if (MISSING_MATERIAL_RE.test(String(r?.result ?? ''))) layerMissingMaterial = true;
             } else {
                 opChanged++;
                 changedTotal++;
@@ -555,6 +665,8 @@ export async function executePlan(
         const op = plan.ops[i]!;
         let stepOk = false;
         let stepCancelled = false;
+        let stepLayerStopped = false;
+        let stepFailed = 0;
         let stepError: string | undefined;
         let resumeIndex = currentOpBlockIndex;
 
@@ -565,6 +677,9 @@ export async function executePlan(
                 const sRes = await runSurvivalOp(op, resumeIndex);
                 stepOk = sRes.ok;
                 stepCancelled = Boolean(sRes.cancelled);
+                stepLayerStopped = Boolean(sRes.layerStopped);
+                stepFailed = sRes.failed;
+                if (sRes.stoppedAtY !== undefined) stoppedAtY = sRes.stoppedAtY;
                 stepError = sRes.error;
                 resumeIndex = sRes.blockIndex;
                 blocks_touched += sRes.changed;
@@ -578,6 +693,9 @@ export async function executePlan(
             const sRes = await runSurvivalOp(op, resumeIndex);
             stepOk = sRes.ok;
             stepCancelled = Boolean(sRes.cancelled);
+            stepLayerStopped = Boolean(sRes.layerStopped);
+            stepFailed = sRes.failed;
+            if (sRes.stoppedAtY !== undefined) stoppedAtY = sRes.stoppedAtY;
             stepError = sRes.error;
             resumeIndex = sRes.blockIndex;
             blocks_touched += sRes.changed;
@@ -590,12 +708,32 @@ export async function executePlan(
                 ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
             };
         }
-        if (!stepOk) {
-            const errMsg = stepError ?? 'plan operation failed';
-            store.updateProgress(planId, { status: 'failed', progress: buildProgress(resumeIndex), lastError: errMsg });
+        if (!stepOk || (mode === 'survival' && stepFailed > 0 && i < total - 1)) {
+            const finalStatus: PlanStatus = changedTotal > 0 ? 'partial' : 'failed';
+            const missing_materials = await computeFinalMissing();
+            remainingBlocks = stepLayerStopped ? countRemaining(i, resumeIndex) : countRemaining(stepOk ? i + 1 : i, stepOk ? 0 : resumeIndex);
+            const errMsg = stepError ?? ('Plan stopped with ' + failedTotal + ' failed block(s).');
+            store.updateProgress(planId, { status: finalStatus, progress: buildProgress(stepOk ? 0 : resumeIndex), lastError: errMsg });
             return {
-                ok: false, status: 'failed', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched, error: errMsg,
-                ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
+                ok: false,
+                status: finalStatus,
+                mode,
+                plan_id: planId,
+                name: plan.name,
+                completed,
+                total,
+                blocks_touched,
+                ...(mode === 'survival' ? {
+                    changed: changedTotal,
+                    skipped: skippedTotal,
+                    failed: failedTotal,
+                    failed_count: failedTotal,
+                    remaining_blocks: remainingBlocks,
+                } : {}),
+                ...(stoppedAtY !== undefined ? { stopped_at_y: stoppedAtY } : {}),
+                ...(Object.keys(missing_materials).length ? { missing_materials } : {}),
+                ...(Object.keys(preflightMissing).length ? { preflight_missing: preflightMissing } : {}),
+                error: errMsg,
             };
         }
         completed = i + 1;
@@ -603,9 +741,36 @@ export async function executePlan(
         store.updateProgress(planId, { status: 'running', progress: buildProgress() });
     }
 
+    if (mode === 'survival' && failedTotal > 0) {
+        const finalStatus: PlanStatus = changedTotal > 0 ? 'partial' : 'failed';
+        const missing_materials = await computeFinalMissing();
+        const errMsg = 'Plan finished with ' + failedTotal + ' failed block(s).';
+        store.updateProgress(planId, { status: finalStatus, progress: buildProgress(), lastError: errMsg });
+        return {
+            ok: false,
+            status: finalStatus,
+            mode,
+            plan_id: planId,
+            name: plan.name,
+            completed,
+            total,
+            blocks_touched,
+            changed: changedTotal,
+            skipped: skippedTotal,
+            failed: failedTotal,
+            failed_count: failedTotal,
+            remaining_blocks: failedTotal,
+            ...(stoppedAtY !== undefined ? { stopped_at_y: stoppedAtY } : {}),
+            ...(Object.keys(missing_materials).length ? { missing_materials } : {}),
+            ...(Object.keys(preflightMissing).length ? { preflight_missing: preflightMissing } : {}),
+            error: errMsg,
+        };
+    }
+
     store.updateProgress(planId, { status: 'completed', progress: buildProgress(), lastError: null });
     return {
         ok: true, status: 'completed', mode, plan_id: planId, name: plan.name, completed, total, blocks_touched,
         ...(mode === 'survival' ? { changed: changedTotal, skipped: skippedTotal, failed: failedTotal } : {}),
+        ...(Object.keys(preflightMissing).length ? { preflight_missing: preflightMissing } : {}),
     };
 }

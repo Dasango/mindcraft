@@ -16,7 +16,9 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
 ## 2. Live Gameplay Playbook (DO / DON'T)
 
 ### DO
-- **Use `say`** to speak in Minecraft chat.
+- **Use `say`** to speak in Minecraft chat like a real human player: brief, casual, natural, and always mirroring the player's language. Never narrate coordinates, phase numbers, or robotic status dumps.
+- **Use `batch_actions`** to coordinate 2–8 bots concurrently in a single tool call so no bot sits idle.
+- **Check `needs` in `get_state`** (only present when triggered, e.g. `low_hunger_no_food`, `low_health`, `partial_plan:<id>`) and verify `status`, `stopped_at_y`, and `missing_materials` on `execute_plan` before claiming any build or craft succeeded.
 - **Stay in the `wait_for_chat` loop** after every action/reply; on `timed_out`, inspect `idle_hint` (`unfinished_plan`, `needs_recovery`, `night_outdoors`, `free_to_propose_activity`) and act proactively instead of doing nothing.
 - **React immediately when `woken_by_event: true`:** `wait_for_chat` wakes in ~50–200 ms on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, `bot_restarted` with a compact emergency payload, and automatically switches the toolset to `combat`.
 - **Use `set_scenario` (`general` | `combat` | `building`)** when entering focused building or combat to trim tool schemas; `combat` switches automatically on damage/death and returns to `general` when `wait_for_chat` goes calm.
@@ -32,6 +34,8 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
 - **Never claim you are at a saved place** when `nearest_place.at_place` is `false`.
 - **Never end your turn after greeting** or leave the bot idle when `wait_for_chat` returns `continue: true`.
 - **Never call removed legacy tools** (`build_house`, `build_plan`, `fill_blocks_safe`, `dance`, `fight_match`) — they were pruned to cut token overhead.
+- **Never claim a build or craft succeeded** without checking structured counts (`status: "completed"`, `failed === 0`, inventory delta).
+- **Never talk like a robot in chat** — no coordinate ranges, no phase/step lists, no JSON-style reports.
 
 ---
 
@@ -91,7 +95,7 @@ All paths relative to `mcp/`:
 - **Chat & lifecycle events (T04/T11/T12/T21/T22/T48)** — `src/agent/agent.js`: `chat-in`, `game-event hurt|respawn|player-died`, and throttled `world-event block_placed|block_broken`. `src/agent/commands/actions.js`: `!say`, `!placeBlockAt`, `!dance`, `!wander`, `!glance`.
 - **Knockback & throttle (T07/T41)** — `src/utils/mcdata.js`: real knockback velocity and newest-packet position throttle. `src/agent/library/full_state.js`: palette-based nearby blocks scan, `nearby.playerPositions`, `surroundings.indoors`.
 - **Surface & shoreline gathering (T46)** — `src/agent/library/surface_filter.js` and `src/agent/library/skills.js`: visible dry surface filtering.
-- **Navigation, doors & `no_dig`** — `src/agent/library/skills.js` and `src/agent/commands/actions.js`: `breakBlockAt` approaches within 2 blocks and verifies; `goToGoal` enables `canOpenDoors = true`; `no_dig: true` disables digging, `allow1by1towers`, and `scafoldingBlocks`.
+- **Navigation, doors, `no_dig` & clean survival placement** — `src/agent/library/skills.js` and `src/agent/commands/actions.js`: `breakBlockAt` approaches within 2 blocks and verifies; `goToGoal` enables `canOpenDoors = true` on `intactMovements`/`traceless` and uses `2x` search budget when `no_dig: true` for reliable outdoor travel; `placeBlock` with `dontCheat` moves with `no_dig: true` + `LOS: true` (preventing permanent scaffolding pillars) and rejects placements obstructed by solid walls/ceilings.
 - **On-demand vision** — `src/agent/vision/vision_interpreter.js`, `src/agent/mindserver_proxy.js`, `src/mindcraft/mindserver.js`: optional JPEG quality on `getViewFrame(quality)` and on-demand `capture-view` socket event with optional `look_at`/`yaw`/`pitch`.
 
 ---

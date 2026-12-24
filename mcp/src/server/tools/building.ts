@@ -54,7 +54,7 @@ export function registerBuildingTools(ctx: ToolContext): void {
     }, 'building');
 
     register('execute_plan', {
-        description: 'Execute a saved blueprint locally with 0 LLM tokens (interruptible via cancel_job).',
+        description: 'Execute a saved blueprint bottom-up with 0 LLM tokens. Stops before upper layers if a layer fails; always check status (completed/partial/failed), stopped_at_y, and missing_materials before claiming completion.',
         inputSchema: {
             agent: agentParam,
             id: z.string().min(1),

@@ -6,3 +6,4 @@ export * from './vision.js';
 export * from './reflex_loop.js';
 export * from './helpers.js';
 export * from './mindserver.js';
+export * from './survival_instincts.js';

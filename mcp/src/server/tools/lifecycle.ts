@@ -11,6 +11,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
             host: z.string().optional().describe('Server host (needs port).'),
             port: z.number().int().optional().describe('Server port.'),
             username: z.string().optional().describe('Bot username (default "andy").'),
+            agent: z.string().optional().describe('Alias for username.'),
             auth: z.enum(['offline', 'microsoft']).optional(),
             minecraft_version: z.string().optional(),
             include_profile: z.boolean().optional(),

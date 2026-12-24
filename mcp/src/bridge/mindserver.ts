@@ -13,7 +13,8 @@ import { URGENT_LIFECYCLE_EVENTS, LifecycleEventBuffer, buildUrgentChatPayload, 
 import { findSafeFleeTarget, reactToDamage, reactToGameHurt } from './reflexes.js';
 import { captureScreenshot } from './vision.js';
 import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, inventoryPickupDelta, } from '../live/index.js';
-import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
+import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveCommandTimeout, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
+import { computeSituationalNeeds, ensureToolForCollect, maybeAutoEat } from './survival_instincts.js';
 const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 export class MindServerBridge {
@@ -44,6 +45,7 @@ export class MindServerBridge {
     last_activity_at: Record<string, number>;
     in_flight_commands: Record<string, number>;
     _lifecycle_buffer: LifecycleEventBuffer;
+    _auto_eat_cooldowns: Map<string, number>;
     _log_offset: number;
     _log_timer: any;
     log_poll_ms: number;
@@ -81,6 +83,7 @@ export class MindServerBridge {
         this.last_activity_at = {};
         this.in_flight_commands = {};
         this._lifecycle_buffer = new LifecycleEventBuffer(30);
+        this._auto_eat_cooldowns = new Map();
         this._prev_states = {};
         this._state_at = {};
         this._dead_latched = new Set();
@@ -277,12 +280,18 @@ export class MindServerBridge {
                     delete base.modes;
                 const events = this._drainLifecycleEvents(name);
                 const nearest_place = this._nearestSavedPlace(name, state.gameplay?.position);
+                if (state?.action?.isIdle) {
+                    this._maybeAutoEat(name, state).catch(() => { });
+                }
+                const planList = this._planStore(name)?.list?.() ?? [];
+                const needs = computeSituationalNeeds(state, planList);
                 return {
                     ...base,
                     recent_block_changes: this.block_changes?.recentStructured?.(name) ?? [],
                     players_nearby: state.nearby?.playerPositions ?? [],
                     indoors: Boolean(state.surroundings?.indoors),
                     ...(nearest_place ? { nearest_place } : {}),
+                    ...(needs.length ? { needs } : {}),
                     ...(events.length ? { events } : {}),
                 };
             }
@@ -301,7 +310,12 @@ export class MindServerBridge {
             return res;
         return res?.commands ?? { error: `${name} did not answer with its commands.` };
     }
-    async runCommand(agent_name: any, name: any, params: any = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS, _fill_checked = false, _reflex = false }: any = {}): Promise<any> {
+    async _maybeAutoEat(agent_name: string, state?: any) {
+        const st = state ?? this.states?.[agent_name];
+        if (!st) return { ate: false };
+        return await maybeAutoEat(this, agent_name, st, this._auto_eat_cooldowns);
+    }
+    async runCommand(agent_name: any, name: any, params: any = {}, { timeout_ms, _fill_checked = false, _reflex = false, _skip_prep = false, _skip_verify = false }: any = {}): Promise<any> {
         if (name === 'fillBlocks' && !_fill_checked) {
             const r = await this.fillBlocksSafe(agent_name ?? this.defaultAgentName(), params, { move_out: true });
             return { result: r.result ?? null, error: r.error ?? null };
@@ -320,13 +334,36 @@ export class MindServerBridge {
             return { result: null, error: 'No agent to run the command on. Call start_bot first.' };
         if (!(await this._ensureConnected(3000)))
             return { result: null, error: `MindServer on port ${this.mindserver_port} is not reachable.` };
+        const effectiveTimeout = resolveCommandTimeout(name, params ?? {}, timeout_ms);
+        let prepNote = '';
+        if (name === 'collectBlocks' && !_skip_prep && !_reflex) {
+            try { await this._maybeAutoEat(agent); } catch { }
+            try {
+                const prep = await ensureToolForCollect(this, agent, String(params?.type ?? ''), Number(params?.num ?? 1));
+                if (!prep.ready && prep.block_requires_tool) {
+                    return {
+                        result: null,
+                        error: `Cannot mine ${params?.type} without a ${prep.missing_tool}. Craft or equip ${prep.recommended_tool} first (not enough materials carried to auto-craft).`,
+                    };
+                }
+                if (prep.auto_crafted) {
+                    prepNote = ` [auto_crafted: ${prep.auto_crafted}]`;
+                } else if (!prep.ready && prep.missing_tool) {
+                    prepNote = ` [tool_warning: missing ${prep.missing_tool}, recommended ${prep.recommended_tool}]`;
+                }
+            } catch { }
+        }
+        let craftBefore: { counts?: Record<string, number>; error?: any } | null = null;
+        if (name === 'craftRecipe' && !_skip_verify && !_reflex) {
+            try { craftBefore = await this._inventoryCounts(agent); } catch { craftBefore = null; }
+        }
         if (!_reflex) {
             this._touchActivity(agent);
             this.in_flight_commands[agent] = (this.in_flight_commands[agent] ?? 0) + 1;
         }
         let res: any;
         try {
-            res = await this._emitAck('run-command', timeout_ms, agent, { from: 'MCP', name, params: params ?? {} });
+            res = await this._emitAck('run-command', effectiveTimeout, agent, { from: 'MCP', name, params: params ?? {} });
         }
         finally {
             if (!_reflex) {
@@ -334,11 +371,33 @@ export class MindServerBridge {
                 this._touchActivity(agent);
             }
         }
+        let outResult: any = res?.result ?? null;
+        let outError: any = res?.error ?? null;
+        if (name === 'craftRecipe' && !outError && craftBefore && !craftBefore.error && craftBefore.counts) {
+            try {
+                const after = await this._inventoryCounts(agent);
+                const recipe = String(params?.recipe_name ?? '');
+                if (!after.error && after.counts && recipe) {
+                    const beforeCount = craftBefore.counts[recipe] ?? 0;
+                    const afterCount = after.counts[recipe] ?? 0;
+                    const gained = afterCount - beforeCount;
+                    if (gained <= 0) {
+                        outError = `craftRecipe("${recipe}") failed: inventory count did not increase (before=${beforeCount}, after=${afterCount}). Raw: ${String(outResult ?? '').trim()}`;
+                        outResult = null;
+                    } else if (/undefined/i.test(String(outResult ?? ''))) {
+                        outResult = `Crafted ${recipe}: +${gained} (now ${afterCount}).`;
+                    }
+                }
+            } catch { }
+        }
+        if (!outError && prepNote && typeof outResult === 'string') {
+            outResult = outResult + prepNote;
+        }
         try {
-            this.store?.recordCommand(agent, name, params ?? {}, !res?.error);
+            this.store?.recordCommand(agent, name, params ?? {}, !outError);
         }
         catch { }
-        return { result: res?.result ?? null, error: res?.error ?? null };
+        return { result: outResult, error: outError };
     }
     async sendChat(agent_name: any, message: any, from: any = 'MCP') {
         const agent = agent_name ?? this.defaultAgentName();
@@ -771,7 +830,8 @@ export class MindServerBridge {
         this._pollSpawnLog();
         return { events: this.events.filter((e: any) => !agent_name || e.agent === agent_name).slice(-limit) };
     }
-    startJob(agent_name: any, name: any, params: any = {}, { timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS }: any = {}) {
+    startJob(agent_name: any, name: any, params: any = {}, { timeout_ms }: any = {}) {
+        const effectiveTimeout = resolveCommandTimeout(name, params ?? {}, timeout_ms);
         const id = `job-${++this._seq}`;
         const agent = agent_name ?? this.defaultAgentName();
         this._touchActivity(agent);
@@ -784,10 +844,10 @@ export class MindServerBridge {
                 job.outcome = 'unreached';
                 job.ended_at = new Date().toISOString();
             }
-        }, timeout_ms > 0 ? timeout_ms + 5000 : 600000);
+        }, effectiveTimeout > 0 ? effectiveTimeout + 5000 : 600000);
         watchdog.unref?.();
         job._watchdog = watchdog;
-        this.runCommand(job.agent, name, job.params, { timeout_ms }).then((res: any) => {
+        this.runCommand(job.agent, name, job.params, { timeout_ms: effectiveTimeout }).then((res: any) => {
             clearTimeout(watchdog);
             job._watchdog = null;
             if (job.status !== 'running')

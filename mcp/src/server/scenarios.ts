@@ -3,6 +3,18 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 export type ScenarioName = 'general' | 'combat' | 'building';
 export type ToolGroup = 'core' | 'combat' | 'building' | 'vision' | 'dynamic';
 
+export const GENERAL_DYNAMIC_ALLOW = new Set([
+    'say', 'goTo', 'collectBlocks', 'craftRecipe', 'givePlayer',
+]);
+
+export const BUILDING_DYNAMIC_ALLOW = new Set([
+    'say', 'goTo', 'collectBlocks', 'craftRecipe', 'smeltItem', 'placeBlockAt', 'givePlayer',
+]);
+
+export const COMBAT_DYNAMIC_ALLOW = new Set([
+    'say', 'goTo', 'follow', 'attack', 'consume', 'equip',
+]);
+
 export const COMBAT_HIDDEN_DYNAMIC = new Set([
     'placeBlockAt', 'fillBlocks', 'scanBlocks', 'craftRecipe', 'smeltItem',
     'putInChest', 'takeFromChest', 'viewChest', 'discard', 'sow', 'till',
@@ -41,7 +53,11 @@ export class ScenarioManager {
         if (group === 'combat') return scenario === 'combat' || scenario === 'general';
         if (group === 'building') return scenario === 'building' || scenario === 'general';
         if (group === 'vision') return this.isVisionEnabled() && scenario !== 'combat';
-        if (group === 'dynamic') return scenario !== 'combat' || !COMBAT_HIDDEN_DYNAMIC.has(name);
+        if (group === 'dynamic') {
+            if (scenario === 'combat') return COMBAT_DYNAMIC_ALLOW.has(name);
+            if (scenario === 'building') return BUILDING_DYNAMIC_ALLOW.has(name);
+            return GENERAL_DYNAMIC_ALLOW.has(name);
+        }
         return true;
     }
 

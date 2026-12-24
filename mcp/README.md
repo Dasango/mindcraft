@@ -83,7 +83,7 @@ claude mcp add mindcraft -e MINDCRAFT_BRAIN=0 -e MCP_KEEP_BOT_RUNNING=1 -- C:\Us
 ## 3. AI Agent Playbook (Live Loop)
 
 1. **Join:** Call `start_bot({ host: "127.0.0.1", port: <LAN_PORT>, username: "Mateo", auth: "offline" })` (or pass `lan_address: "host:port"`). Call with no args if the port is unknown — it returns a prompt to ask the user.
-2. **Speak:** Use **`say`** to talk in Minecraft chat. **NEVER use `send_chat`** to speak (it injects a message *to* the bot as if a player spoke).
+2. **Speak naturally:** Use **`say`** to talk in Minecraft chat like a real human player (brief, casual, mirroring the player's language — never narrating coordinates, phase numbers, or robotic status dumps). **NEVER use `send_chat`** to speak (it injects a message *to* the bot as if a player spoke).
 3. **Loop on `wait_for_chat`:** Immediately call `wait_for_chat({ agent, timeout_ms: 50000 })` and keep looping until the user asks to stop:
    - **Player message:** Execute with MCP tools, reply with `say`, return to `wait_for_chat`.
    - **`woken_by_event: true`:** Wakes in ~50–200 ms on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, or `bot_restarted` with a compact emergency payload (~220 chars). Scenario auto-switches to `combat` on `hurt`/`bot_died`. React immediately (evade, equip weapon, recover, or shelter).
@@ -97,9 +97,9 @@ claude mcp add mindcraft -e MINDCRAFT_BRAIN=0 -e MCP_KEEP_BOT_RUNNING=1 -- C:\Us
 
 | Scenario | Core | Combat | Building | Vision (`take_screenshot`) | Dynamic MindCraft Commands |
 |---|---|---|---|---|---|
-| **`general`** (default) | On | On | On | On (unless `MCP_VISION=0`) | All |
-| **`building`** | On | Off | On | On (unless `MCP_VISION=0`) | All |
-| **`combat`** (auto on `hurt`/`bot_died`) | On | On | **Off** | **Off** | Combat-relevant only (hides `placeBlockAt`, `fillBlocks`, `scanBlocks`, `craftRecipe`, `smeltItem`, chests, farming) |
+| **`general`** (default) | On | On | On | On (unless `MCP_VISION=0`) | 5 essentials (`say`, `goTo`, `collectBlocks`, `craftRecipe`, `givePlayer`) |
+| **`building`** | On | Off | On | On (unless `MCP_VISION=0`) | 7 building essentials (`say`, `goTo`, `collectBlocks`, `craftRecipe`, `smeltItem`, `placeBlockAt`, `givePlayer`) |
+| **`combat`** (auto on `hurt`/`bot_died`) | On | On | **Off** | **Off** | 6 combat essentials (`say`, `goTo`, `follow`, `attack`, `consume`, `equip`) |
 
 - **Automatic switch:** `hurt` / `bot_died` triggers `combat` immediately (~48% fewer schema tokens). Once `wait_for_chat` returns without an urgent event, the server returns to `general` automatically.
 - **Manual switch:** Call `set_scenario({ scenario: "general" | "combat" | "building" })`.
@@ -110,7 +110,9 @@ claude mcp add mindcraft -e MINDCRAFT_BRAIN=0 -e MCP_KEEP_BOT_RUNNING=1 -- C:\Us
 
 | Subsystem | Tools | How It Works |
 |---|---|---|
-| **Persistent Blueprints** | `save_plan`, `execute_plan`, `list_plans`, `cancel_job` | Stores multi-block builds/excavations (`fill`, `clear`, `excavate`, `box`, `blocks`) on disk and runs them locally at **0 LLM tokens** with resume and cancellation support. |
+| **Persistent Blueprints** | `save_plan`, `execute_plan`, `list_plans`, `cancel_job` | Stores multi-block builds/excavations on disk and runs them strictly bottom-up at **0 LLM tokens**. Gates upper layers if a lower layer fails (`status: "partial"`, `stopped_at_y`, `missing_materials`), never hallucinates completion, and resumes cleanly. |
+| **Multi-Bot Swarm** | `batch_actions`, `start_bot` (`username`/`agent`) | Executes 2–16 per-bot actions concurrently in a single MCP tool call with zero idle gaps. Rare MindCraft commands remain accessible via `run_command` or `batch_actions`. |
+| **0-Token Survival Instincts** | Automatic (`bridge/survival_instincts.ts`) | Auto-crafts & equips basic tools from carried materials before bulk `collectBlocks`, auto-eats carried food when hunger drops (`<= 12`), verifies `craftRecipe` inventory deltas honestly, and surfaces compact `needs` in `get_state` only when triggered. |
 | **3D Flood-Fill Shelter Check** | `inspect_shelter` | Shape-agnostic 3D BFS from interior air (0 LLM tokens). Works on L-shaped houses, caves, multi-level builds, and irregular roofs. Returns `enclosed`, `roof_holes`, `wall_openings`, `doors`, `lighting`. |
 | **On-Demand Vision** | `take_screenshot` | Captures one compact first-person JPEG (~30 KB) via MindServer `capture-view`. Camera sleeps automatically after 10 s. Never attached to `get_state` or `wait_for_chat`. |
 | **Spatial Honesty** | `get_state`, `wait_for_chat` | Includes `nearest_place` (`key`, `pos`, `distance`, `at_place`) computed from saved `place` memories. Always check `at_place` before claiming to be at home or another saved location. |

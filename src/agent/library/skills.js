@@ -3037,11 +3037,42 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     const reach = 4.5;
     const eye_pos = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
     if (eye_pos.distanceTo(target_dest.offset(0.5, 0.5, 0.5)) > reach) {
-        // too far
         try {
-            await goToGoal(bot, new pf.goals.GoalPlaceBlock(target_dest, bot.world, { range: reach, LOS: false }));
+            if (dontCheat) {
+                const moved = await goToGoal(bot, new pf.goals.GoalPlaceBlock(target_dest, bot.world, { range: reach, LOS: true }), { no_dig: true });
+                if (moved === false) {
+                    log(bot, `Cannot reach to place ${blockType} at ${target_dest} without scaffolding or digging.`);
+                    return false;
+                }
+            } else {
+                await goToGoal(bot, new pf.goals.GoalPlaceBlock(target_dest, bot.world, { range: reach, LOS: false }));
+            }
         } catch (err) {
             throw new Error(`Could not get within reach to place ${blockType} at ${target_dest}: ${err.message}`);
+        }
+    }
+    if (dontCheat) {
+        const eye_now = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+        const dst_center = target_dest.offset(0.5, 0.5, 0.5);
+        if (eye_now.distanceTo(dst_center) > reach + 0.75) {
+            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: out of reach.`);
+            return false;
+        }
+        for (const t of [0.18, 0.32, 0.46, 0.60, 0.74, 0.86]) {
+            const sp = new Vec3(
+                Math.floor(eye_now.x + (dst_center.x - eye_now.x) * t),
+                Math.floor(eye_now.y + (dst_center.y - eye_now.y) * t),
+                Math.floor(eye_now.z + (dst_center.z - eye_now.z) * t),
+            );
+            if (sp.equals(target_dest)) continue;
+            const mid = bot.blockAt(sp);
+            if (mid && mid.boundingBox === 'block') {
+                const isSupport = buildOffBlock && sp.equals(buildOffBlock.position);
+                if (!isSupport || target_dest.y >= Math.floor(eye_now.y) + 2) {
+                    log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${mid.name} at ${mid.position}.`);
+                    return false;
+                }
+            }
         }
     }
 
@@ -4190,6 +4221,7 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     // so it would go through the wall of a house rather than walk round to its door
     const intactMovements = new pf.Movements(bot);
     intactMovements.canDig = false;
+    intactMovements.canOpenDoors = true;
     intactMovements.placeCost = 2;
     // this search is the scout: it only marks its landings on farmland. Charging for them here makes it look
     // all over a field for a cheaper way and run out of its half second, and then the next search digs
@@ -4204,10 +4236,12 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     // looking round for farmland before every walk held the bot up long enough for lava to reach it
     const traceless = new pf.Movements(bot);
     traceless.canDig = false;
+    traceless.canOpenDoors = true;
     traceless.neverTrample = true;
     traceless.scafoldingBlocks = [];
     traceless.allow1by1towers = false;
-    const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
+    const intact_ms = no_dig ? pathfind_timeout * 2 : pathfind_timeout / 2;
+    const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, intact_ms);
     // (or by one that crosses farmland at all: the search may have put a block down in the field to step on)
     const over_farmland = intact?.status === 'success' && intact.path.some(move => move.trampling ||
         bot.blockAt(new Vec3(move.x, move.y - 1, move.z), false)?.name === 'farmland');
