@@ -10,7 +10,6 @@ import { buildHouse as buildHouseByHand } from '../builder/house.js';
 import { PlanStore, executePlan } from '../builder/plans.js';
 import { inspectShelter, findNearestSavedPlace, scanBoxToMap } from '../builder/shelter.js';
 const URGENT_LIFECYCLE_EVENTS = new Set(['bot_disconnected', 'bot_restarted', 'hurt', 'bot_died', 'respawn']);
-const FLYING_HOSTILES = new Set(['phantom', 'ghast', 'blaze', 'vex', 'breeze']);
 import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, fleeTarget, inventoryPickupDelta, } from '../live/index.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
 const repo_root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -24,6 +23,8 @@ export class MindServerBridge {
     disconnect_orphan_ms?: number;
     _kb_last?: Record<string, number>;
     _cover_last?: Record<string, number>;
+    _hurt_times?: Record<string, number[]>;
+    scenario_listeners: Array<(scenario: string, reason: string, agent: string) => void>;
     _socket_factory: any;
     socket: any;
     agents: any[];
@@ -92,6 +93,7 @@ export class MindServerBridge {
         this._chat_last = {};
         this.chat_listeners = [];
         this.event_listeners = [];
+        this.scenario_listeners = [];
         this.block_changes = new RecentBlockChanges({ max: 15, ttl_ms: 30000 });
         this.log_poll_ms = options.logPollMs ?? 250;
         this._chat_waiters = [];
@@ -496,6 +498,9 @@ export class MindServerBridge {
         }
         return false;
     }
+    onScenarioChange(fn: (scenario: string, reason: string, agent: string) => void) {
+        this.scenario_listeners.push(fn);
+    }
     _wakeWaiters() {
         const waiters = this._chat_waiters.splice(0);
         for (const w of waiters) w();
@@ -520,6 +525,11 @@ export class MindServerBridge {
         if (list.length > 30)
             list.splice(0, list.length - 30);
         this._lifecycle_events.set(key, list);
+        if (normalized === 'hurt' || normalized === 'bot_died') {
+            for (const fn of this.scenario_listeners) {
+                try { fn('combat', normalized, key); } catch { }
+            }
+        }
         if (URGENT_LIFECYCLE_EVENTS.has(normalized))
             this._wakeWaiters();
     }
@@ -768,50 +778,66 @@ export class MindServerBridge {
         })().catch(() => { });
     }
     _maybeReactToGameHurt(name: any, gev: any) {
-        if (!this.chat_watch || !name || !gev?.by) return;
-        const attacker = String(gev.by).toLowerCase();
-        if (!FLYING_HOSTILES.has(attacker)) return;
-        const state = this.states[name];
-        if (state?.surroundings?.indoors) return;
+        if (!this.chat_watch || !name) return;
         const now = Date.now();
-        if (now - (this._cover_last?.[name] ?? 0) < 4000) return;
-        (this._cover_last ??= {})[name] = now;
-        void (async () => {
-            try {
-                const pos = state?.gameplay?.position ?? gev.at;
-                let target: [number, number, number] | null = null;
-                const saved = this._nearestSavedPlace(name, pos);
-                if (saved && saved.distance <= 48) {
-                    target = saved.pos;
-                } else if (pos) {
-                    const cx = Math.floor(pos.x), cy = Math.floor(pos.y), cz = Math.floor(pos.z);
-                    const grid = await scanBoxToMap(this, name, cx - 6, cy - 1, cz - 6, cx + 6, cy + 5, cz + 6);
-                    let bestD = Infinity;
-                    for (let x = cx - 6; x <= cx + 6; x++) {
-                        for (let z = cz - 6; z <= cz + 6; z++) {
-                            const fl = grid.get(x + "," + (cy - 1) + "," + z);
-                            const b0 = grid.get(x + "," + cy + "," + z);
-                            const b1 = grid.get(x + "," + (cy + 1) + "," + z);
-                            if (!fl || fl === "air" || fl === "water" || fl === "lava") continue;
-                            if ((b0 && b0 !== "air" && b0 !== "cave_air") || (b1 && b1 !== "air" && b1 !== "cave_air")) continue;
-                            let covered = false;
-                            for (let ry = cy + 2; ry <= cy + 4; ry++) {
-                                const rb = grid.get(x + "," + ry + "," + z);
-                                if (rb && rb !== "air" && rb !== "cave_air" && rb !== "water" && rb !== "lava") { covered = true; break; }
-                            }
-                            if (covered) {
-                                const d = Math.hypot(x - cx, z - cz);
-                                if (d < bestD) { bestD = d; target = [x, cy, z]; }
+        const times = ((this._hurt_times ??= {})[name] ??= []).filter((t: number) => now - t < 4000);
+        times.push(now);
+        this._hurt_times[name] = times;
+        if (now - (this._cover_last?.[name] ?? 0) < 3000) return;
+        const state = this.states[name];
+        const pos = state?.gameplay?.position ?? gev?.at ?? null;
+        const from = gev?.from ?? null;
+        const health = typeof gev?.health === 'number' ? gev.health : (typeof state?.gameplay?.health === 'number' ? state.gameplay.health : null);
+        const indoors = Boolean(state?.surroundings?.indoors);
+        const threatAbove = Boolean(from && pos && typeof from.y === 'number' && typeof pos.y === 'number' && from.y > pos.y + 2);
+        if (threatAbove && !indoors && pos) {
+            (this._cover_last ??= {})[name] = now;
+            void (async () => {
+                try {
+                    let target: [number, number, number] | null = null;
+                    const saved = this._nearestSavedPlace(name, pos);
+                    if (saved && saved.distance <= 48) {
+                        target = saved.pos;
+                    } else {
+                        const cx = Math.floor(pos.x), cy = Math.floor(pos.y), cz = Math.floor(pos.z);
+                        const grid = await scanBoxToMap(this, name, cx - 6, cy - 1, cz - 6, cx + 6, cy + 5, cz + 6);
+                        let bestD = Infinity;
+                        for (let x = cx - 6; x <= cx + 6; x++) {
+                            for (let z = cz - 6; z <= cz + 6; z++) {
+                                const fl = grid.get(x + ',' + (cy - 1) + ',' + z);
+                                const b0 = grid.get(x + ',' + cy + ',' + z);
+                                const b1 = grid.get(x + ',' + (cy + 1) + ',' + z);
+                                if (!fl || fl === 'air' || fl === 'water' || fl === 'lava') continue;
+                                if ((b0 && b0 !== 'air' && b0 !== 'cave_air') || (b1 && b1 !== 'air' && b1 !== 'cave_air')) continue;
+                                let covered = false;
+                                for (let ry = cy + 2; ry <= cy + 4; ry++) {
+                                    const rb = grid.get(x + ',' + ry + ',' + z);
+                                    if (rb && rb !== 'air' && rb !== 'cave_air' && rb !== 'water' && rb !== 'lava') { covered = true; break; }
+                                }
+                                if (covered) {
+                                    const d = Math.hypot(x - cx, z - cz);
+                                    if (d < bestD) { bestD = d; target = [x, cy, z]; }
+                                }
                             }
                         }
                     }
-                }
-                if (target) {
-                    const res = await this.runCommand(name, 'goTo', { target: { block_loc: target }, closeness: 1, no_dig: true }, { timeout_ms: 20000 });
-                    this._pushEvent('flee', name, { reason: 'flying_mob_cover', attacker, cover_target: target, ok: !res.error, error: res.error ?? null });
-                }
-            } catch { }
-        })().catch(() => { });
+                    if (target) {
+                        const res = await this.runCommand(name, 'goTo', { target: { block_loc: target }, closeness: 1, no_dig: true }, { timeout_ms: 20000 });
+                        this._pushEvent('flee', name, { reason: 'aerial_threat_cover', threat_pos: from, cover_target: target, ok: !res.error, error: res.error ?? null });
+                    }
+                } catch { }
+            })().catch(() => { });
+            return;
+        }
+        if (!threatAbove && from && pos && ((health !== null && health <= 8) || times.length >= 2)) {
+            (this._cover_last ??= {})[name] = now;
+            void (async () => {
+                try {
+                    const r = await this.fleeFrom(name, { x: from.x, y: from.y, z: from.z });
+                    this._pushEvent('flee', name, { reason: 'ground_threat_evade', threat_pos: from, fled_to: r.flee_to ?? null, ok: r.moved ?? false, error: r.error ?? null });
+                } catch { }
+            })().catch(() => { });
+        }
     }
     _surfaceChat(entry: any) {
         if (entry.kind !== 'player_chat' || !entry.from)
@@ -864,13 +890,38 @@ export class MindServerBridge {
         const wokenByEvent = found.length === 0 && events.some((ev: any) => URGENT_LIFECYCLE_EVENTS.has(ev.type));
         const timed_out = found.length === 0 && !wokenByEvent;
         const nearest_place = this._nearestSavedPlace(targetAgent, agentState?.gameplay?.position);
+        if (wokenByEvent) {
+            const compactEvents = events.map((ev: any) => {
+                const d = ev.detail ?? {};
+                const item: any = { type: ev.type, at: ev.at };
+                if (d.by !== undefined) item.by = d.by;
+                if (d.from !== undefined) item.threat_pos = d.from;
+                if (d.health !== undefined) item.health = d.health;
+                else if (d.to_health !== undefined) item.health = d.to_health;
+                if (d.reason !== undefined) item.reason = d.reason;
+                if (d.possible_sources !== undefined) item.possible_sources = d.possible_sources;
+                return item;
+            });
+            const isCombat = events.some((ev: any) => ev.type === 'hurt' || ev.type === 'bot_died');
+            const pos = agentState?.gameplay?.position ?? null;
+            const health = agentState?.gameplay?.health ?? null;
+            const urgent: any = {
+                woken_by_event: true,
+                timed_out: false,
+                scenario: isCombat ? 'combat' : 'lifecycle',
+                events: compactEvents,
+            };
+            if (pos) urgent.pos = pos;
+            if (health !== null && health !== undefined) urgent.health = health;
+            if (nearest_place) urgent.nearest_place = nearest_place;
+            if (unread > 0) urgent.unread = unread;
+            return urgent;
+        }
         const res: any = {
             messages: found,
             unread,
             timed_out,
         };
-        if (wokenByEvent)
-            res.woken_by_event = true;
         if (timed_out && inGame)
             res.continue = true;
         if (events.length)
@@ -1013,6 +1064,70 @@ export class MindServerBridge {
         const store = this._planStore(agent);
         const plan = store.save({ id: input.id, name: input.name, ops: input.ops });
         return { agent, plan: { id: plan.id, name: plan.name, status: plan.status, progress: plan.progress, op_count: plan.ops.length } };
+    }
+    async takeScreenshot(agent_name: any, opts: any = {}) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { ok: false, error: 'No agent in game.' };
+        try {
+            if (!this.socket?.connected) await this.connect(2500);
+        } catch (e: any) {
+            return { ok: false, agent, error: e?.message ?? 'MindServer not reachable.' };
+        }
+        const quality = typeof opts?.quality === 'number' && opts.quality > 0 && opts.quality <= 1 ? opts.quality : 0.65;
+        const payload: any = { quality };
+        if (Array.isArray(opts?.look_at) && opts.look_at.length >= 3) payload.look_at = opts.look_at.slice(0, 3).map(Number);
+        if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
+            payload.yaw = opts.yaw;
+            payload.pitch = opts.pitch;
+        }
+        const view: any = await new Promise((resolve) => {
+            try {
+                this.socket.timeout(13000).emit('capture-view', agent, payload, (err: any, res: any) => {
+                    if (err) resolve({ status: 'view timeout' });
+                    else resolve(res ?? { status: 'empty view' });
+                });
+            } catch (e: any) {
+                resolve({ status: e?.message ?? 'capture failed' });
+            }
+        });
+        const state = this.states[agent] ?? null;
+        const indoors = state?.surroundings ? Boolean(state.surroundings.indoors) : undefined;
+        const pos = view?.pos ?? state?.gameplay?.position ?? null;
+        const rawFrame = view?.frame;
+        if (!rawFrame) {
+            return {
+                ok: false,
+                agent,
+                error: String(view?.status ?? 'camera returned no frame'),
+                pos,
+                indoors,
+            };
+        }
+        const buf = Buffer.isBuffer(rawFrame)
+            ? rawFrame
+            : rawFrame instanceof ArrayBuffer
+                ? Buffer.from(new Uint8Array(rawFrame))
+                : ArrayBuffer.isView(rawFrame)
+                    ? Buffer.from(rawFrame.buffer, rawFrame.byteOffset, rawFrame.byteLength)
+                    : Buffer.from(rawFrame);
+        const dir = path.join(repo_root, 'mcp', 'data', 'screenshots');
+        mkdirSync(dir, { recursive: true });
+        const fileName = `${String(agent).replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now()}.jpg`;
+        const filePath = path.join(dir, fileName);
+        writeFileSync(filePath, buf);
+        return {
+            ok: true,
+            agent,
+            pos,
+            yaw: view?.yaw ?? null,
+            pitch: view?.pitch ?? null,
+            looking_at: view?.looking_at ?? null,
+            indoors,
+            image_path: filePath,
+            image_bytes: buf.length,
+            mime_type: 'image/jpeg',
+            base64: buf.toString('base64'),
+        };
     }
     async inspectShelter(agent_name: any, opts: any = {}) {
         const agent = agent_name ?? this.defaultAgentName();

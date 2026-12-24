@@ -126,6 +126,38 @@ class MindServerProxy {
             }
         });
 
+        this.socket.on('capture-view', async (opts, callback) => {
+            try {
+                const bot = this.agent?.bot;
+                const vision = this.agent?.vision_interpreter;
+                if (!bot || !vision) return callback?.({ status: 'agent not ready' });
+                if (Array.isArray(opts?.look_at) && opts.look_at.length >= 3 && bot.entity?.position) {
+                    const p = bot.entity.position.clone().set(Number(opts.look_at[0]), Number(opts.look_at[1]), Number(opts.look_at[2]));
+                    await bot.lookAt(p, true);
+                } else if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
+                    await bot.look(opts.yaw, opts.pitch, true);
+                }
+                const quality = typeof opts?.quality === 'number' ? opts.quality : 0.65;
+                let view = await vision.getViewFrame(quality);
+                const deadline = Date.now() + 8000;
+                while (!view?.frame && view?.status === 'view loading' && Date.now() < deadline) {
+                    await new Promise(r => setTimeout(r, 250));
+                    view = await vision.getViewFrame(quality);
+                }
+                const ent = bot.entity;
+                const cursor = typeof bot.blockAtCursor === 'function' ? bot.blockAtCursor(16) : null;
+                callback?.({
+                    ...view,
+                    pos: ent?.position ? { x: Math.round(ent.position.x * 100) / 100, y: Math.round(ent.position.y * 100) / 100, z: Math.round(ent.position.z * 100) / 100 } : null,
+                    yaw: typeof ent?.yaw === 'number' ? Math.round(ent.yaw * 1000) / 1000 : null,
+                    pitch: typeof ent?.pitch === 'number' ? Math.round(ent.pitch * 1000) / 1000 : null,
+                    looking_at: cursor ? { name: cursor.name, pos: [cursor.position.x, cursor.position.y, cursor.position.z] } : null,
+                });
+            } catch (error) {
+                callback?.({ status: 'view failed: ' + (error?.message ?? error) });
+            }
+        });
+
         // Request settings and wait for response
         await new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
