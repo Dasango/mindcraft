@@ -4,7 +4,7 @@ export type ScenarioName = 'general' | 'combat' | 'building';
 export type ToolGroup = 'core' | 'combat' | 'building' | 'vision' | 'dynamic';
 
 export const GENERAL_DYNAMIC_ALLOW = new Set([
-    'say', 'goTo', 'collectBlocks', 'craftRecipe', 'givePlayer',
+    'say', 'goTo', 'collectBlocks', 'craftRecipe', 'givePlayer', 'attack', 'follow', 'equip', 'consume',
 ]);
 
 export const BUILDING_DYNAMIC_ALLOW = new Set([
@@ -61,14 +61,25 @@ export class ScenarioManager {
         return true;
     }
 
+    private syncHandle(entry: { group: ToolGroup; tool: any }, name: string, scenario: ScenarioName): boolean {
+        const want = this.wantEnabled(name, entry.group, scenario);
+        const before = entry.tool?.enabled !== false;
+        if (want !== before) {
+            try {
+                if (want) entry.tool?.enable?.();
+                else entry.tool?.disable?.();
+            } catch { }
+        }
+        return entry.tool?.enabled !== false;
+    }
+
     register(name: string, config: any, handler: any, group: ToolGroup = 'core'): boolean {
         if (this.registered.has(name)) return false;
         this.registered.add(name);
         const tool = this.server.registerTool(name, config, handler);
-        this.handles.set(name, { group, tool });
-        if (!this.wantEnabled(name, group, this.activeScenario)) {
-            try { tool?.disable?.(); } catch { }
-        }
+        const entry = { group, tool };
+        this.handles.set(name, entry);
+        this.syncHandle(entry, name, this.activeScenario);
         return true;
     }
 
@@ -78,16 +89,10 @@ export class ScenarioManager {
         const enabledTools: string[] = [];
         const disabledTools: string[] = [];
         for (const [name, entry] of this.handles.entries()) {
-            const want = this.wantEnabled(name, entry.group, scenario);
-            const cur = entry.tool?.enabled !== false;
-            if (want !== cur) {
-                try {
-                    if (want) entry.tool?.enable?.();
-                    else entry.tool?.disable?.();
-                    changed = true;
-                } catch { }
-            }
-            if (want) enabledTools.push(name);
+            const before = entry.tool?.enabled !== false;
+            const live = this.syncHandle(entry, name, scenario);
+            if (live !== before) changed = true;
+            if (live) enabledTools.push(name);
             else disabledTools.push(name);
         }
         if (notify && changed) {

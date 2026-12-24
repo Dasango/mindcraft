@@ -58,9 +58,6 @@ export function registerPerceptionTools(ctx: ToolContext): void {
         annotations: { readOnlyHint: true },
     }, async ({ agent, timeout_ms }: any) => {
         const res = await bridge.waitForChat(agent, timeout_ms ?? 50000);
-        if (!res?.woken_by_event && scenarios.getScenario() === 'combat') {
-            scenarios.apply('general', true);
-        }
         return ok(res);
     }, 'core');
 

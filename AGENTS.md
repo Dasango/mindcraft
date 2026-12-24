@@ -97,6 +97,7 @@ All paths relative to `mcp/`:
 - **Surface & shoreline gathering (T46)** — `src/agent/library/surface_filter.js` and `src/agent/library/skills.js`: visible dry surface filtering.
 - **Navigation, doors, `no_dig` & clean survival placement** — `src/agent/library/skills.js` and `src/agent/commands/actions.js`: `breakBlockAt` approaches within 2 blocks and verifies; `goToGoal` enables `canOpenDoors = true` on `intactMovements`/`traceless` and uses `2x` search budget when `no_dig: true` for reliable outdoor travel; `placeBlock` with `dontCheat` moves with `no_dig: true` + `LOS: true` (preventing permanent scaffolding pillars) and rejects placements obstructed by solid walls/ceilings.
 - **On-demand vision** — `src/agent/vision/vision_interpreter.js`, `src/agent/mindserver_proxy.js`, `src/mindcraft/mindserver.js`: optional JPEG quality on `getViewFrame(quality)` and on-demand `capture-view` socket event with optional `look_at`/`yaw`/`pitch`.
+- **Online servers via Playit.gg tunnels** — `src/mindcraft/mcserver.js`: the server status ping in `getServer` (and the `serverInfo` default) waits 5000 ms instead of 1000 ms, because a ping through a Playit.gg tunnel takes about 640-1025 ms and the old limit timed out, losing the detected server version.
 
 ---
 

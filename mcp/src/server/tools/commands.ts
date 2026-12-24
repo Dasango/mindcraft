@@ -163,7 +163,10 @@ export function createDynamicToolsRegistrar(
                 added = added || addedOne;
             }
             dynamicRegistered = added;
-            if (added) scenarios.notifyListChanged();
+            if (added) {
+                scenarios.apply(scenarios.getScenario(), false);
+                scenarios.notifyListChanged();
+            }
             return added;
         } catch {
             return false;

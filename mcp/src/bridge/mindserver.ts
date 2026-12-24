@@ -1670,13 +1670,17 @@ export class MindServerBridge {
         };
         const log_fd = openSync(log_path, 'w');
         const node_path = resolveBotNode(process.execPath, process.version, this.env);
+        const keep_alive = this.env.MCP_KEEP_BOT_RUNNING === '1';
         const child = spawn(node_path, ['main.js'], {
             cwd: repo_root,
             env: { ...this.env, SETTINGS_JSON: JSON.stringify(settings) },
             stdio: ['ignore', log_fd, log_fd],
             windowsHide: true,
+            detached: keep_alive,
         });
         closeSync(log_fd);
+        if (keep_alive)
+            child.unref();
         child.on('exit', (code: any) => {
             this.log(`main.js exited with code ${code}; log at ${log_path}`);
             this._failRunningJobs(username, 'bot_disconnected');

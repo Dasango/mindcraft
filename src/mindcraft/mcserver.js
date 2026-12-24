@@ -9,7 +9,7 @@ import mc from 'minecraft-protocol';
  * @param {boolean} verbose - Whether to print output on connection errors.
  * @returns {Promise<Array>} - A Promise that resolves to an array of server info objects.
  */
-export async function serverInfo(ip, port, timeout = 1000, verbose = false) {
+export async function serverInfo(ip, port, timeout = 5000, verbose = false) {
     return new Promise((resolve) => {
 
         let timeoutId = setTimeout(() => {
@@ -127,7 +127,7 @@ export async function getServer(host, port, version) {
             throw new Error(`No server found on LAN.`);
     }
     else
-        server = await serverInfo(host, port, 1000, true);
+        server = await serverInfo(host, port, 5000, true);
 
     // Server not found
     if (server == null) 
