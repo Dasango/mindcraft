@@ -1,3 +1,6 @@
+import { compileArchitecture } from '../../builder/dsl.js';
+import { groundArchitectureToTerrain, sampleTerrainHeightmap } from '../../builder/grounding.js';
+import { EphemeralScaffoldLedger, teardownScaffolds } from '../../builder/scaffolding.js';
 import { z } from 'zod';
 import { agentParam, err, ok, type ToolContext } from './context.js';
 
@@ -126,5 +129,74 @@ export function registerBuildingTools(ctx: ToolContext): void {
     }, async ({ agent, x, y, z, timeout_ms, no_dig }: any) => {
         const res = await bridge.enterBuilding(agent, x, y, z, timeout_ms ?? 30000, { no_dig });
         return res.error && !res.entered ? err(res.error) : ok(res);
+    }, 'building');
+
+    const scaffoldLedgers = new Map<string, EphemeralScaffoldLedger>();
+
+    register('build_architecture', {
+        description: 'Compile a parametric 3D architectural DSL spec into strict bottom-up layers with optional terrain grounding, BOM, support validation, save/execute, and ephemeral scaffold teardown.',
+        inputSchema: {
+            agent: agentParam,
+            spec: z.object({
+                name: z.string().min(1),
+                origin: z.tuple([z.number(), z.number(), z.number()]).optional(),
+                parts: z.array(z.record(z.string(), z.any())).min(1),
+            }).describe('Parametric DSL spec with named parts (foundation, wall, floor_slab, gable_roof, staircase, terrace, pillar, box, opening, decor).'),
+            ground_to_terrain: z.boolean().optional().describe('Sample live terrain heightmap and add solid foundation skirts on slopes.'),
+            foundation_material: z.string().optional().describe('Material for auto-generated terrain skirt (default cobblestone).'),
+            compile_only: z.boolean().optional().describe('Dry-run compilation returning BOM, layers, and validation issues without saving/executing.'),
+            execute: z.boolean().optional().describe('Save and execute compiled plan immediately.'),
+            background: z.boolean().optional().describe('Run execution as a background job (default true when execute:true).'),
+            mode: z.enum(['auto', 'survival', 'creative']).optional(),
+            teardown_scaffolds: z.boolean().optional().describe('Tear down any tracked ephemeral scaffolds for this agent in reverse y order.'),
+        },
+        annotations: { openWorldHint: true },
+    }, async ({ agent, spec, ground_to_terrain, foundation_material, compile_only, execute, background = true, mode, teardown_scaffolds }: any) => {
+        const target = agent ?? bridge.defaultAgentName() ?? 'andy';
+        if (teardown_scaffolds) {
+            const ledger = scaffoldLedgers.get(target) ?? new EphemeralScaffoldLedger();
+            const td = await teardownScaffolds(bridge, target, ledger);
+            return ok({ agent: target, teardown: td });
+        }
+        const initial = compileArchitecture(spec);
+        let grounding: any = null;
+        let compiled = initial;
+        if (ground_to_terrain && initial.total_blocks > 0) {
+            const hm = await sampleTerrainHeightmap(bridge, target, {
+                minX: initial.bounds.minX,
+                maxX: initial.bounds.maxX,
+                minZ: initial.bounds.minZ,
+                maxZ: initial.bounds.maxZ,
+                startY: initial.bounds.minY,
+            });
+            grounding = groundArchitectureToTerrain(spec, hm, {
+                foundationMaterial: foundation_material ?? 'cobblestone',
+            });
+            if (grounding.skirt_blocks.length > 0) {
+                compiled = compileArchitecture(spec, grounding.skirt_blocks);
+            }
+        }
+        const summary = {
+            ok: compiled.ok,
+            name: compiled.name,
+            bounds: compiled.bounds,
+            total_blocks: compiled.total_blocks,
+            layer_count: compiled.layer_count,
+            bom: compiled.bom,
+            issues: compiled.issues.slice(0, 32),
+            issue_count: compiled.issues.length,
+            ...(grounding ? { grounding: { base_y: grounding.base_y, slope_delta: grounding.slope_delta, skirt_blocks_added: grounding.skirt_blocks_added, clearance_columns: grounding.clearance_columns } } : {}),
+        };
+        if (compile_only || compiled.total_blocks === 0) {
+            return ok(summary);
+        }
+        const saved = bridge.savePlan(target, { name: compiled.name, ops: compiled.ops });
+        if (!execute) return ok({ ...summary, plan: saved.plan });
+        if (background) {
+            const job = bridge.startExecutePlanJob(target, saved.plan.id, { mode });
+            return job?.error ? err(job.error) : ok({ ...summary, plan: saved.plan, job });
+        }
+        const execRes = await bridge.executePlan(target, saved.plan.id, { mode });
+        return ok({ ...summary, plan: saved.plan, execution: execRes });
     }, 'building');
 }
