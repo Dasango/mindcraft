@@ -170,7 +170,7 @@ export class MindServerBridge {
             this._pushInbox({ agent: agentName, from: chatM && chatM[1] !== agentName ? chatM[1] : agentName, text: chatM && chatM[1] !== agentName ? chatM[2] : text, kind });
             this.log(`[bot-output] ${agentName}: ${message}`);
         });
-        socket.on('connect', () => socket.emit('listen-to-agents'));
+        socket.on('connect', () => { socket.emit('listen-to-agents'); try { this.attachRunningLog(); } catch { } });
         socket.on('agent-disconnected', (agentName: any, detail: any) => {
             const name = typeof agentName === 'string' ? agentName : (agentName?.name ?? null);
             this._failRunningJobs(name, 'bot_disconnected');
@@ -464,7 +464,7 @@ export class MindServerBridge {
         }
     }
     attachRunningLog() {
-        if (this.child_info?.log_path || this._external_log_path)
+        if (this.child_info?.log_path)
             return { attached: false, reason: 'already tailing a log' };
         const file = this._runningInfoPath();
         if (!file || !existsSync(file))
@@ -480,6 +480,8 @@ export class MindServerBridge {
             return { attached: false, reason: 'running.json is for another MindServer port' };
         if (!info.log_path || !existsSync(info.log_path))
             return { attached: false, reason: 'its log file is gone' };
+        if (this._external_log_path === info.log_path)
+            return { attached: false, reason: 'already tailing a log' };
         this._external_log_path = info.log_path;
         try {
             this._log_offset = statSync(info.log_path).size;
@@ -536,11 +538,6 @@ export class MindServerBridge {
         const key = String(agent ?? this.defaultAgentName() ?? '*');
         const normalized = this._lifecycle_buffer.record(type, key, detail, at);
         if (!normalized) return;
-        if (normalized === 'hurt' || normalized === 'bot_died') {
-            for (const fn of this.scenario_listeners) {
-                try { fn('combat', normalized, key); } catch { }
-            }
-        }
         if (URGENT_LIFECYCLE_EVENTS.has(normalized)) this._wakeWaiters();
     }
     _drainLifecycleEvents(agent?: string | null) {
@@ -762,6 +759,7 @@ export class MindServerBridge {
         const pick = () => this.inbox.filter((i: any) => i.kind === 'player_chat' && !i.read
             && (!agent_name || i.agent === agent_name || (i.routed_to ?? []).includes(agent_name)));
         const deadline = Date.now() + Math.max(0, timeout_ms);
+        try { this.attachRunningLog(); } catch { }
         this._ensureLogTimer();
         this._pollSpawnLog();
         const initialTarget = agent_name ?? this.defaultAgentName();
@@ -1734,6 +1732,7 @@ export class MindServerBridge {
             this.socket = null;
         }
         if (already_up) {
+            try { this.attachRunningLog(); } catch { }
             const agents = await this.listAgents();
             const existing = agents.find((a: any) => a.name === username);
             if (existing) {
