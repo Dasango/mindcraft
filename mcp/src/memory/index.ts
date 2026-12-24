@@ -8,7 +8,12 @@ import type { MemoryOpResult, SemanticMemoryOptions, TierFilterOptions } from '.
 
 export * from './working.js';
 export * from './episodic.js';
+import { HdkgGraph, type HdkgOptions } from './hdkg.js';
+import { AgenticCache, type AgenticCacheOptions } from './agentic_cache.js';
+
 export * from './semantic.js';
+export * from './hdkg.js';
+export * from './agentic_cache.js';
 
 export interface MemoryManagerOptions {
     bot?: string;
@@ -16,6 +21,8 @@ export interface MemoryManagerOptions {
     working?: Omit<WorkingMemoryOptions, 'now'>;
     episodic?: Omit<EpisodicMemoryOptions, 'now'>;
     semantic?: Omit<SemanticMemoryOptions, 'now' | 'bot'>;
+    hdkg?: Omit<HdkgOptions, 'now' | 'bot'>;
+    procedural?: Omit<AgenticCacheOptions, 'now' | 'bot'>;
     dataDir?: string;
 }
 
@@ -52,6 +59,8 @@ export class MemoryManager {
     readonly working: WorkingMemory;
     readonly episodic: EpisodicMemory;
     readonly semantic: SemanticMemory;
+    readonly hdkg: HdkgGraph;
+    readonly procedural: AgenticCache;
     private readonly now: Clock;
 
     constructor(opts: MemoryManagerOptions = {}) {
@@ -63,6 +72,24 @@ export class MemoryManager {
         if (opts.bot !== undefined) sem.bot = opts.bot;
         if (!sem.filePath && opts.dataDir && opts.bot) sem.filePath = SemanticMemory.defaultPath(opts.bot, opts.dataDir);
         this.semantic = new SemanticMemory(sem);
+        const hdkgOpts: HdkgOptions = { ...(opts.hdkg ?? {}), now: this.now };
+        if (opts.bot !== undefined) hdkgOpts.bot = opts.bot;
+        if (!hdkgOpts.filePath && opts.dataDir && opts.bot) hdkgOpts.filePath = HdkgGraph.defaultPath(opts.bot, opts.dataDir);
+        this.hdkg = new HdkgGraph(hdkgOpts);
+        const cacheOpts: AgenticCacheOptions = { ...(opts.procedural ?? {}), now: this.now };
+        if (opts.bot !== undefined) cacheOpts.bot = opts.bot;
+        if (!cacheOpts.filePath && opts.dataDir && opts.bot) cacheOpts.filePath = AgenticCache.defaultPath(opts.bot, opts.dataDir);
+        this.procedural = new AgenticCache(cacheOpts);
+    }
+
+    coalaSummary() {
+        return {
+            working: this.working.activeTaskLine(),
+            episodic_count: this.episodic.lines(50).length,
+            semantic_count: this.semantic.size(),
+            hdkg: this.hdkg.summary(),
+            procedural_cache: this.procedural.stats(),
+        };
     }
 
     noteChat(from: string, text: string, channel: 'public' | 'whisper' | 'bot' = 'public'): void {

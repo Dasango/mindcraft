@@ -1,3 +1,4 @@
+import { expandPlanOpsToBlocks, verifyStructureLive } from '../../perception/structural_verifier.js';
 import { compileArchitecture } from '../../builder/dsl.js';
 import { groundArchitectureToTerrain, sampleTerrainHeightmap } from '../../builder/grounding.js';
 import { EphemeralScaffoldLedger, teardownScaffolds } from '../../builder/scaffolding.js';
@@ -198,5 +199,35 @@ export function registerBuildingTools(ctx: ToolContext): void {
         }
         const execRes = await bridge.executePlan(target, saved.plan.id, { mode });
         return ok({ ...summary, plan: saved.plan, execution: execRes });
+    }, 'building');
+
+    register('verify_structure', {
+        description: 'Deterministic 3D structural verifier comparing a saved plan_id or DSL spec against live world blocks (per-y completion, missing/stray/floating blocks, enclosure, passability).',
+        inputSchema: {
+            agent: agentParam,
+            plan_id: z.string().optional().describe('Saved plan ID to audit against live world blocks.'),
+            spec: z.object({
+                name: z.string().min(1),
+                origin: z.tuple([z.number(), z.number(), z.number()]).optional(),
+                parts: z.array(z.record(z.string(), z.any())).min(1),
+            }).optional().describe('Parametric DSL spec to audit against live world blocks.'),
+            openings: z.array(z.tuple([z.number(), z.number(), z.number()])).optional().describe('Doorway/staircase coordinates to check for passability.'),
+        },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+    }, async ({ agent, plan_id, spec, openings }: any) => {
+        const target = agent ?? bridge.defaultAgentName() ?? 'andy';
+        let expected: any[] = [];
+        if (spec) {
+            expected = compileArchitecture(spec).blocks;
+        } else if (plan_id) {
+            const listed = bridge.listPlans(target, { include_ops: true });
+            const found = (listed?.plans ?? []).find((p: any) => p.id === plan_id);
+            if (!found) return err('Plan not found: ' + plan_id);
+            expected = expandPlanOpsToBlocks(found.ops ?? []);
+        } else {
+            return err('verify_structure requires plan_id or spec.');
+        }
+        const report = await verifyStructureLive(bridge, target, expected, { openings });
+        return ok(report);
     }, 'building');
 }
