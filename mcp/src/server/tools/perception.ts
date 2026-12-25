@@ -26,7 +26,7 @@ export function registerPerceptionTools(ctx: ToolContext): void {
     }, 'core');
 
     register('send_chat', {
-        description: 'Send a chat message (speaks publicly in Minecraft chat via !say when MINDCRAFT_BRAIN=0, or messages the bot internal brain otherwise).',
+        description: 'Send a chat message (speaks publicly in Minecraft chat via !say).',
         inputSchema: {
             agent: agentParam,
             message: z.string().min(1),

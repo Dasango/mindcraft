@@ -1,4 +1,3 @@
-// T46 surface/LOS block filter in collectBlock + smart inventory-first; T07a/T14 best weapon & dropped gear; T07c courage.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterSurfaceBlocks, isBuried, isUnderwater, noVisibleSurfaceMessage, usesSurfaceFilter } from '../../../src/agent/library/surface_filter.js';
@@ -7,7 +6,6 @@ import { inventoryFirstSkip } from '../../dist/index.js';
 import { miningFailureCode } from '../../dist/world/index.js';
 import { Brain } from '../../dist/brain/index.js';
 
-// fake world: map "x,y,z" -> block name (default stone = solid)
 function fakeBot(blocks, botPos = { x: 0, y: 64, z: 0 }, see = null) {
     const key = (x, y, z) => x + ',' + y + ',' + z;
     const mk = (x, y, z) => ({ x, y, z, offset(dx, dy, dz) { return mk(x + dx, y + dy, z + dz); } });
@@ -42,9 +40,9 @@ test('T46: underwater dirt is rejected (water above / surrounded by water)', () 
 
 test('T46: dry surface block is chosen over closer buried / underwater blocks', () => {
     const { bot, block } = fakeBot({ '2,64,0': 'air', '5,64,0': 'water', '8,64,0': 'air' });
-    const buried = block('dirt', 2, 62, 0);     // closer but buried
-    const wet = block('dirt', 5, 63, 0);        // closer but underwater
-    const dry = block('dirt', 8, 63, 0);        // farther, exposed
+    const buried = block('dirt', 2, 62, 0);
+    const wet = block('dirt', 5, 63, 0);
+    const dry = block('dirt', 8, 63, 0);
     const r = filterSurfaceBlocks(bot, [buried, wet, dry]);
     assert.equal(r.selected.length, 1);
     assert.equal(r.selected[0], dry);
@@ -102,7 +100,7 @@ test('T07a: live brain equips the best weapon before an ordered attack', async (
     const bridge = { agents: [{ name: 'Mateo', in_game: true }], chat_listeners: [], event_listeners: [],
         states: { Mateo: { gameplay: { position: { x: 0, y: 64, z: 0 }, health: 20 }, inventory: { counts: { iron_axe: 1, diamond_sword: 1, stone_sword: 1 } }, nearby: { humanPlayers: ['David'], droppedItems: [], notableBlocks: [] } } },
         async getCommands() { return SPEC; }, async runCommand(a, name, params) { cmds.push({ name, params }); return { result: 'ok', error: null }; }, async setMode() {} };
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ say: 'vamos', action: { name: 'attack', params: { target: { player: 'David' } } }, plan: false }) } }], usage: {} }) }) });
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ say: 'vamos', action: { name: 'attack', params: { target: { player: 'David' } } }, plan: false }) } }], usage: {} }) }) });
     await brain.handle('Mateo', { kind: 'player_chat', from: 'David', text: 'pegale a David', channel: 'public', routed_to: ['Mateo'] });
     await new Promise(r => setTimeout(r, 100));
     const seq = cmds.filter(c => c.name !== 'say' && c.name !== 'glance').map(c => c.name + ':' + (c.params.item_name ?? ''));

@@ -1,5 +1,3 @@
-// Unit checks for src/agent/library/moves.js with a fake mineflayer bot (no server, no world).
-// This only proves the control-state sequence and interruption; the visible result needs David's in-game test.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Vec3 from 'vec3';
@@ -17,7 +15,7 @@ function fakeBot() {
         lookAt() { this.looks++; return Promise.resolve(); },
         swingArm() { this.swings++; },
         pathfinder: { stop() {}, setGoal() {}, setMovements() {}, goto: () => new Promise(r => setTimeout(r, 50)) },
-        world: {},   // "x,y,z" -> block name; default: stone below y 64, air above
+        world: {},
         blockAt(p) { const k = p.x + ',' + p.y + ',' + p.z; const name = this.world[k] ?? (p.y < 64 ? 'stone' : 'air'); return { name, boundingBox: name === 'air' || /water|lava/.test(name) ? 'empty' : 'block' }; },
         dig() { this.dug = true; }, placeBlock() { this.placed = true; },
     };
@@ -81,7 +79,7 @@ test('brain: dance/wander are offered to the model, glance is not, and the speak
         runCommand: async (bot, name, params) => { calls.push(name + ' ' + JSON.stringify(params)); return { result: 'ok' }; },
     };
     const fetch = async () => { calls.push('MODEL'); return { ok: true, json: async () => ({ choices: [{ message: { content: '{"say":"vamos","action":{"name":"dance","params":{"style":"shift"}},"plan":false}' } }], usage: {} }) }; };
-    const brain = new Brain(bridge, { apiKey: 'x', enabled: true, fetch, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, log: () => {} });
     await brain.handle('andy', { kind: 'player_chat', from: 'David', text: 'perrea', channel: 'public', routed_to: ['andy'] });
     await new Promise(r => setTimeout(r, 50));
     assert.equal(calls[0], 'glance {"player_name":"David"}');
@@ -90,7 +88,7 @@ test('brain: dance/wander are offered to the model, glance is not, and the speak
 });
 
 test('stepAhead sees step-ups, walls, drops and lava (wander/dance never walk into them)', () => {
-    const bot = fakeBot();            // facing yaw 0 = -z
+    const bot = fakeBot();
     assert.equal(stepAhead(bot, 0), 'ok');
     bot.world['0,64,-1'] = 'stone';
     assert.equal(stepAhead(bot, 0), 'jump');
@@ -105,7 +103,7 @@ test('stepAhead sees step-ups, walls, drops and lava (wander/dance never walk in
 test('wander circles with the walk keys, turning as it goes, and never digs or places', async () => {
     const bot = fakeBot();
     const real = Math.random;
-    Math.random = () => 0.5;          // forces a "circle" segment
+    Math.random = () => 0.5;
     try {
         setTimeout(() => { bot.interrupt_code = true; }, 1500);
         const done = await wander(bot, 30, 8);

@@ -39,7 +39,6 @@ function fakeBridge(inv = {}) {
         async setMode() { return { ok: true }; },
     };
 }
-// replies: array consumed in order; a function gets the request and returns the reply
 function mockFetch(replies) {
     const seen = [];
     let i = 0;
@@ -62,7 +61,7 @@ const isArrival = (req) => /just reached the player/.test(req.system);
 test('T42: stray pickup with no recent chat and no goal is recorded silently, no reflex', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: 'aqui tienes', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20 });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20 });
     brain.onGameEvent(pickup({ dirt: 1 }));
     await sleep(80);
     assert.equal(fetch.seen.length, 0, 'no model call for a stray pickup');
@@ -74,7 +73,7 @@ test('T42: stray pickup with no recent chat and no goal is recorded silently, no
 test('T42: pickup long after the last player chat is silent too', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: '', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, pickupChatWindowMs: 60 });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, pickupChatWindowMs: 60 });
     await brain.handle('Mateo', chat('hola mateo'));
     await sleep(120);
     const before = fetch.seen.length;
@@ -86,7 +85,7 @@ test('T42: pickup long after the last player chat is silent too', async () => {
 test('T42: pickup shortly after the player talked wakes the brain, with context that it is not a request to return it', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: '', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20 });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20 });
     await brain.handle('Mateo', chat('te doy esto, guardalo'));
     brain.onGameEvent(pickup({ oak_log: 2 }));
     await sleep(80);
@@ -98,7 +97,7 @@ test('T42: pickup shortly after the player talked wakes the brain, with context 
 test('T42: pickup while an active plan runs wakes the brain', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: '', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20 });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20 });
     brain._bot('Mateo').plan = { goal: 'bring dirt to Alejo28mil', order: 'traeme tierra', remaining: ['collectBlocks'] };
     brain.onGameEvent(pickup({ dirt: 3 }));
     await sleep(80);
@@ -108,7 +107,7 @@ test('T42: pickup while an active plan runs wakes the brain', async () => {
 test('T42/T37: self-pickup during own collecting/crafting stays suppressed even with recent chat', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: '', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, selfPickupCooldownMs: 150 });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, selfPickupCooldownMs: 150 });
     await brain.handle('Mateo', chat('hazme un horno'));
     const b = brain._bot('Mateo');
     b.building = true;
@@ -127,7 +126,7 @@ test('T43: reflex "come" (goTo player, plan false) announces arrival with a mode
         { say: 'Voy para alla!', action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, plan: false },
         (req) => isArrival(req) ? { say: 'Ya llegue, aqui estoy!', give: null } : { say: '', action: null },
     ]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false });
     await brain.handle('Mateo', chat('ven porfa'));
     await sleep(80);
     assert.ok(bridge.cmds.some(c => c.name === 'goTo'), 'went to the player');
@@ -143,7 +142,7 @@ test('T43: no arrival line when the goTo failed', async () => {
         { say: 'Voy!', action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, plan: false },
         (req) => isArrival(req) ? { say: 'llegue', give: null } : { say: '' },
     ]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false });
     await brain.handle('Mateo', chat('ven'));
     await sleep(80);
     assert.equal(fetch.seen.filter(isArrival).length, 0);
@@ -155,7 +154,7 @@ test('T43: bringing items - arrival hands them over (givePlayer) and speaks only
         { say: 'Te llevo la tierra!', action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, plan: false },
         (req) => isArrival(req) ? { say: 'Aqui tienes tu tierra', give: { dirt: 6 } } : { say: '' },
     ]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false });
     await brain.handle('Mateo', chat('traeme la tierra'));
     await sleep(120);
     const names = bridge.cmds.map(c => c.name).filter(n => n !== 'glance');
@@ -179,7 +178,7 @@ test('T43: plan step goTo player without its own say announces arrival; delivery
         { goal: 'bring 6 dirt', steps: [], continue: false },
         (req) => isArrival(req) ? { say: 'Ya llegue', give: null } : { say: '' },
     ]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false });
     await brain.handle('Mateo', chat('traeme 6 de tierra'));
     await sleep(1600);
     const seq = bridge.cmds.map(c => c.name).filter(n => n === 'goTo' || n === 'givePlayer');
@@ -195,7 +194,7 @@ test('T43: plan step goTo player with nothing after it and no say -> arrival not
         { goal: 'come and dance', steps: [{ action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, say: '', max_seconds: 30 }], continue: false },
         (req) => isArrival(req) ? { say: 'Llegue!', give: null } : { say: '' },
     ]);
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false });
     await brain.handle('Mateo', chat('ven y baila'));
     await sleep(200);
     assert.ok(said(bridge).includes('Llegue!'), JSON.stringify(said(bridge)));

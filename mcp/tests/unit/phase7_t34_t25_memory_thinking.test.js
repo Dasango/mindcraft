@@ -1,4 +1,3 @@
-// T34 (3-layer memory wired into the live brain) + T25/T24 (reactive thinking, multi-step retention, re-planning).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -45,13 +44,12 @@ const chat = (text) => ({ kind: 'player_chat', from: 'David', text, channel: 'pu
 const names = (bridge) => bridge.cmds.filter(c => c.name !== 'say' && c.name !== 'glance').map(c => c.name);
 const tmp = () => mkdtempSync(path.join(tmpdir(), 'mem34-'));
 
-/* ---------------- T34 ---------------- */
 
 test('T34: memory_ops from the reflex reply persist to <name>.memory.json with no extra model call', async () => {
     const dir = tmp();
     const bridge = fakeBridge(null, { store: { dir, get: () => null } });
     const seen = [];
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({
         say: 'vale, lo recuerdo', action: null, plan: false,
         memory_ops: [{ op: 'write', category: 'place', key: 'player:home', text: 'la casa de David esta en 100,64,-20' }],
     }), seen) });
@@ -68,7 +66,7 @@ test('T34: writing the same key replaces in place; forget removes it', async () 
     const dir = tmp();
     const bridge = fakeBridge(null, { store: { dir, get: () => null } });
     let call = 0;
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => {
         call++;
         if (call === 1) return { say: 'ok', memory_ops: [{ op: 'write', category: 'place', key: 'player:home', text: 'casa en 1,64,1' }] };
         if (call === 2) return { say: 'ok', memory_ops: [{ op: 'write', category: 'place', key: 'player:home', text: 'casa en 50,70,50' }] };
@@ -88,7 +86,7 @@ test('T34: legacy notableFacts are migrated once into the memory file', async ()
     const dir = tmp();
     const rec = { meta: { brain: { history: [], history_t: [], facts: [{ t: Date.now() - 1000, text: 'gave 1 sand to David' }, { t: Date.now(), text: 'gave 1 sand to David' }] } } };
     const bridge = fakeBridge(null, { store: { dir, get: () => rec } });
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({ say: 'hola' })) });
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({ say: 'hola' })) });
     brain._bot('Mateo');
     const facts = JSON.parse(readFileSync(path.join(dir, 'Mateo.memory.json'), 'utf8')).facts;
     assert.equal(facts.length, 1);
@@ -99,7 +97,7 @@ test('T34: prompt gets pinned core + at most 3 relevant memories and stays compa
     const dir = tmp();
     const bridge = fakeBridge(null, { store: { dir, get: () => null } });
     const seen = [];
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({ say: 'ok' }), seen) });
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({ say: 'ok' }), seen) });
     const b = brain._bot('Mateo');
     b.mem.applyMemoryOperation({ op: 'write', category: 'rule', key: 'rule:no_grief', text: 'David no quiere que rompas sus construcciones', importance: 'core' });
     for (let i = 0; i < 8; i++) b.mem.applyMemoryOperation({ op: 'write', category: 'place', key: 'place:casa' + i, text: 'la casa numero ' + i + ' esta en ' + i + ',64,0' });
@@ -116,7 +114,7 @@ test('T34: completed deliveries are written automatically as completed_deed and 
     const dir = tmp();
     const bridge = fakeBridge(null, { store: { dir, get: () => null } });
     const seen = [];
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({ say: '' }), seen) });
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch(() => ({ say: '' }), seen) });
     brain._noteFact('Mateo', 'gave 2 oak_log to David');
     brain._noteFact('Mateo', 'gave 3 oak_log to David');
     const facts = JSON.parse(readFileSync(path.join(dir, 'Mateo.memory.json'), 'utf8')).facts.filter(f => f.category === 'completed_deed');
@@ -126,7 +124,6 @@ test('T34: completed deliveries are written automatically as completed_deed and 
     assert.equal(seen.length, 0, 'no model calls while idle');
 });
 
-/* ---------------- T24 / T25 ---------------- */
 
 function planHarness(stepMs = 120) {
     const bridge = fakeBridge(async (name) => { if (name !== 'stop' && name !== 'say') await sleep(stepMs); return { result: 'done', error: null }; });
@@ -135,7 +132,7 @@ function planHarness(stepMs = 120) {
 
 test('T24: a 3-step order keeps all 3 steps and runs them in order', async () => {
     const bridge = planHarness(20);
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
         if (req.isPlanner) return { goal: 'ir al arbol, picar madera y hacer mesa', continue: false, steps: [
             { action: { name: 'collectBlocks', params: { type: 'oak_log', num: 2 } } },
             { action: { name: 'craftRecipe', params: { recipe_name: 'crafting_table', num: 1 } } },
@@ -155,7 +152,7 @@ async function startLongPlan(brain) {
 
 test('T25: append adds steps to the end of the running queue without stopping the current step', async () => {
     const bridge = planHarness(150);
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
         if (req.isPlanner && /APPENDS/.test(req.user)) return { goal: 'bailar', continue: false, steps: [{ action: { name: 'dance', params: { seconds: 3 } } }] };
         if (req.isPlanner) return { goal: 'seguir a David', continue: false, steps: [
             { action: { name: 'follow', params: { target: { player: 'David' }, seconds: 30 } } },
@@ -174,7 +171,7 @@ test('T25: append adds steps to the end of the running queue without stopping th
 
 test('T25: replace stops the current action and the old plan is not finished', async () => {
     const bridge = planHarness(200);
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
         if (req.isPlanner) return { goal: 'seguir', continue: false, steps: [
             { action: { name: 'follow', params: { target: { player: 'David' }, seconds: 30 } } },
             { action: { name: 'dance', params: {} } },
@@ -193,7 +190,7 @@ test('T25: replace stops the current action and the old plan is not finished', a
 
 test('T25: cancel stops the action, clears the plan and goes idle', async () => {
     const bridge = planHarness(200);
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
         if (req.isPlanner) return { goal: 'seguir', continue: false, steps: [
             { action: { name: 'follow', params: { target: { player: 'David' }, seconds: 30 } } },
             { action: { name: 'dance', params: {} } },
@@ -212,7 +209,7 @@ test('T25: cancel stops the action, clears the plan and goes idle', async () => 
 
 test('T25: pause snapshots the remaining queue and resume continues it', async () => {
     const bridge = planHarness(200);
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
         if (req.isPlanner) return { goal: 'seguir', continue: false, steps: [
             { action: { name: 'follow', params: { target: { player: 'David' }, seconds: 30 } } },
             { action: { name: 'dance', params: {} } },
@@ -240,7 +237,7 @@ test('T25: pause snapshots the remaining queue and resume continues it', async (
 test('T25: paused snapshot expires after 2 minutes', async () => {
     let now = Date.now();
     const bridge = planHarness(10);
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, now: () => now, fetch: mockFetch(() => ({ say: '' })) });
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, now: () => now, fetch: mockFetch(() => ({ say: '' })) });
     const b = brain._bot('Mateo');
     b.paused = { goal: 'x', order: 'x', steps: [], paused_at: now };
     now += 121000;
@@ -250,7 +247,7 @@ test('T25: paused snapshot expires after 2 minutes', async () => {
 test('T25: diamond_ore noticed while busy is surfaced as "Noticed nearby" with no extra model calls', async () => {
     const bridge = planHarness(150);
     const seen = [];
-    const brain = new Brain(bridge, { apiKey: 'k', enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, log: () => {}, fetch: mockFetch((req) => {
         if (req.isPlanner) return { goal: 'seguir', continue: false, steps: [
             { action: { name: 'follow', params: { target: { player: 'David' }, seconds: 30 } } },
             { action: { name: 'goTo', params: { target: { player: 'David' } } } },

@@ -9,7 +9,7 @@ import { attackEntity } from '../../../src/agent/library/skills.js';
 const SPEC = [
     { name: 'goTo', params: [
         { name: 'target', type: 'Target', accepts: ['player', 'block_loc'] },
-        { name: 'closeness', type: 'float', optional: true, domain: [0, null, '[)'] }, // JSON-serialized Infinity -> null
+        { name: 'closeness', type: 'float', optional: true, domain: [0, null, '[)'] },
     ] },
     { name: 'collectBlocks', params: [
         { name: 'type', type: 'BlockName' },
@@ -91,7 +91,7 @@ test('T35: clampToDomain handles JSON null (Infinity) without clamping to negati
 test('T36: stop action clears active plan/building and sends stop command', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: 'Vale, paro.', action: { name: 'stop', params: {} }, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 'test', fetch, idleWander: false });
+    const brain = new Brain(bridge, { fetch, idleWander: false });
     const b = brain._bot('Mateo');
     b.plan = { goal: 'Gather wood', order: 'get wood', steps: 2, at: 1, remaining: ['collectBlocks'] };
     b.building = true;
@@ -104,31 +104,27 @@ test('T36: stop action clears active plan/building and sends stop command', asyn
 test('T37: self-pickup suppressed during active buildHouse and post-craft cooldown, fires when idle', async () => {
     const bridge = fakeBridge();
     const fetch = mockFetch([{ say: 'Gracias!', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 'test', enabled: true, fetch, idleWander: false, pickupDebounceMs: 30, selfPickupCooldownMs: 120 });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 30, selfPickupCooldownMs: 120 });
 
-    // During active build
     const b = brain._bot('Mateo');
     b.building = true;
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { oak_log: 2 } } });
     await sleep(60);
     assert.equal(fetch.seen.length, 0, 'pickup during building must be suppressed');
 
-    // Immediately after craftRecipe (within cooldown)
     b.building = false;
     await brain._fire('Mateo', { name: 'craftRecipe', params: { recipe_name: 'furnace', num: 1 } });
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { furnace: 1 } } });
     await sleep(60);
     assert.equal(fetch.seen.length, 0, 'pickup during post-craft cooldown must be suppressed');
 
-    // After cooldown expires (idle), player-thrown item fires reflex
     await sleep(100);
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16 } } });
     await sleep(70);
-    // (T42) idle with no recent player chat and no goal: recorded, but no reflex
     assert.equal(fetch.seen.length, 0, 'stray pickup while idle is recorded silently (T42)');
     assert.ok(brain._bot('Mateo').history.some(h => /16 cobblestone/.test(h)), 'pickup is remembered');
-    brain._bot('Mateo').last_chat_t = Date.now(); brain._bot('Mateo').last_text = 'guardame el cobblestone'; // player talked about items just now -> the pickup matters
-    delete brain._event_last['pickup|Mateo']; // skip the 2.5 s pickup reaction throttle
+    brain._bot('Mateo').last_chat_t = Date.now(); brain._bot('Mateo').last_text = 'guardame el cobblestone';
+    delete brain._event_last['pickup|Mateo'];
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16 } } });
     await sleep(70);
     assert.equal(fetch.seen.length, 1, 'pickup after recent player chat fires reflex');
@@ -145,7 +141,7 @@ test('T38: _context exposes >8 inventory items and planner does not speak step.s
         { goal: 'Place block', steps: [{ action: { name: 'placeHere', params: { type: 'fail_block' } }, say: 'Ya lo puse!', max_seconds: 5 }], continue: false },
         { goal: 'Done', steps: [], continue: false },
     ]);
-    const brain = new Brain(bridge, { apiKey: 'test', fetch, idleWander: false });
+    const brain = new Brain(bridge, { fetch, idleWander: false });
     const ctx = brain._context('Mateo');
     assert.match(ctx, /cobblestone x3/, 'inventory beyond 8 items must be visible in context');
 
@@ -161,7 +157,7 @@ test('T40: Creative mode parsed, shown in context/hurt event, and attackEntity a
 
     const bridge = fakeBridge({}, { creativePlayers: ['Alejo28mil'] });
     const fetch = mockFetch([{ say: 'Oye, estás en creativo!', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 'test', fetch, idleWander: false });
+    const brain = new Brain(bridge, { fetch, idleWander: false });
     const ctx = brain._context('Mateo');
     assert.match(ctx, /Alejo28mil \(creative\)/);
 

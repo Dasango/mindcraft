@@ -1,15 +1,3 @@
-// Runs the MCP in-world tests against a live Minecraft world. No model or API key is needed:
-// the agent is the same harness agent as tests/agent/run.js (scripted mock model, platform
-// in the air), but the MCP tests drive it through a real MCP server instead of chat strings.
-// Tests marked `lifecycle` skip the harness agent and let start_bot spawn its own bot.
-//
-// Open a world to LAN with cheats on, at the host and port in settings.js, then run:
-//
-//   node mcp/tests/agent/run.js [--filter text] [--at x,z] [--y 200] [--host h] [--port 55916] [--mindserver 8099]
-//
-// Options mirror tests/agent/run.js. This file is a sibling of that runner (not a
-// replacement): the small resetAgent copy below exists because run.js does not export
-// its own, and existing files are deliberately not modified for the MCP work.
 
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
@@ -29,7 +17,7 @@ const argv = yargs(hideBin(process.argv))
     .option('logs', { type: 'boolean', default: false, describe: 'Print the MCP server output of failed tests in full' })
     .parse();
 
-const MCP_TEST_TIMEOUT = 120000; // tests/agent/run.js AGENT_TEST_TIMEOUT
+const MCP_TEST_TIMEOUT = 120000;
 const HOME = [2, 0, 2];
 
 const selected = tests.filter(test =>
@@ -37,7 +25,6 @@ const selected = tests.filter(test =>
 const failures = [];
 let passed = 0;
 
-/** Runs one test with a time limit and prints how it went. Returns the error if it failed. */
 async function runTest(test, run) {
     const start = Date.now();
     let timer;
@@ -86,7 +73,6 @@ try {
         mcp = await new McpTestClient({ mindserverPort: argv.mindserver }).connect();
         console.log(`\nAgent ${agent.name}, driven through MCP. Its output is logged to ${session.log_path}`);
 
-        // Same reset as tests/agent/run.js: stop, modes off, chat cleared, home in creative, then the test's mode/gamemode.
         let modes_on = [];
         const resetAgent = async (gamemode, modes) => {
             agent.command('!stop');
@@ -172,7 +158,7 @@ try {
 }
 if (mcp) await mcp.close().catch(() => {});
 if (session) {
-    try { bot?.chat(`/gamemode creative ${session.agent.name}`); } catch { /* tester already gone */ }
+    try { bot?.chat(`/gamemode creative ${session.agent.name}`); } catch { }
     await session.stop().catch(() => {});
 }
 if (bot && site) await removeSite(bot, site).catch(() => {});

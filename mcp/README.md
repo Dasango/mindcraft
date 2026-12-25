@@ -1,8 +1,8 @@
 # MindCraft MCP Server
 
-Keyless MCP server that lets any AI agent (**Codex**, **Claude Code**, **OpenCode**, **Cursor**, **Pi**, etc.) play Minecraft Java Edition through schema-validated native tool calls.
+MCP server that lets any AI agent (**Codex**, **Claude Code**, **OpenCode**, **Cursor**, **Pi**, etc.) play Minecraft Java Edition through schema-validated native tool calls.
 
-- **Zero API keys required:** the host agent is the brain; the bot runs MindCraft's keyless `mock` model.
+- **Host agent as the brain:** the bot runs MindCraft's `mock` model internally.
 - **Token-efficient by design:** dynamic scenario tool pruning, 0-token local blueprints, 0-token geometry reflexes, 3D flood-fill shelter inspection, and strictly on-demand camera screenshots.
 
 ---
@@ -32,7 +32,6 @@ command = "C:/Users/Desk/.local/node-v20.18.1-win-x64/node.exe"
 args = ["C:/path/to/mindcraft/mcp/server.js"]
 
 [mcp_servers.mindcraft.env]
-MINDCRAFT_BRAIN = "0"
 MCP_KEEP_BOT_RUNNING = "1"
 ```
 
@@ -48,7 +47,6 @@ MCP_KEEP_BOT_RUNNING = "1"
       ],
       "enabled": true,
       "environment": {
-        "MINDCRAFT_BRAIN": "0",
         "MCP_KEEP_BOT_RUNNING": "1",
         "MCP_VISION": "0"
       }
@@ -59,7 +57,7 @@ MCP_KEEP_BOT_RUNNING = "1"
 
 ### Claude Code
 ```powershell
-claude mcp add mindcraft -e MINDCRAFT_BRAIN=0 -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe C:\path\to\mindcraft\mcp\server.js
+claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe C:\path\to\mindcraft\mcp\server.js
 ```
 
 ### Cursor (`.cursor/mcp.json`)
@@ -70,7 +68,6 @@ claude mcp add mindcraft -e MINDCRAFT_BRAIN=0 -e MCP_KEEP_BOT_RUNNING=1 -- C:\Us
       "command": "C:\\Users\\Desk\\.local\\node-v20.18.1-win-x64\\node.exe",
       "args": ["C:\\path\\to\\mindcraft\\mcp\\server.js"],
       "env": {
-        "MINDCRAFT_BRAIN": "0",
         "MCP_KEEP_BOT_RUNNING": "1"
       }
     }
@@ -165,7 +162,6 @@ mcp/server.js ──▶ mcp/src/server/main.ts
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MINDCRAFT_BRAIN` | unset | Set `0` for agent-agnostic MCP mode (disables built-in brain; recommended). |
 | `MCP_KEEP_BOT_RUNNING` | `0` | Set `1` to keep the spawned bot in-game when the MCP server exits. |
 | `MCP_VISION` | `1` | Set `0` for text-only harnesses (hides `take_screenshot`). |
 | `MCP_IDLE_WANDER` | `1` | Set `0` to disable zero-LLM idle wander. |

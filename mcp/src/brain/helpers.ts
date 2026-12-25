@@ -1,23 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-export const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
-export const DEFAULT_REFLEX_MODEL = 'google/gemini-3.1-flash-lite';
-export const DEFAULT_PLANNER_MODEL = 'google/gemini-3.1-flash-lite';
 export const HIDDEN = new Set(['newAction', 'restart', 'clearChat', 'stfu', 'setMode', 'goal', 'endGoal', 'messageBot',
     'setTimer', 'glance', 'placeBlockAt', 'fillBlocks', 'showVillagerTrades', 'tradeWithVillager', 'modes', 'getCraftingPlan', 'describeBlocks', 'blockAt', 'scanBlocks']);
-export function loadApiKey(repo_root: any, env: any = process.env) {
-    if (env.MINDCRAFT_BRAIN_API_KEY)
-        return env.MINDCRAFT_BRAIN_API_KEY;
-    if (env.OPENROUTER_API_KEY)
-        return env.OPENROUTER_API_KEY;
-    try {
-        const k = JSON.parse(readFileSync(path.join(repo_root, 'keys.json'), 'utf8')).OPENROUTER_API_KEY;
-        return typeof k === 'string' && k.trim() ? k.trim() : null;
-    }
-    catch {
-        return null;
-    }
-}
 export const VIRTUAL_COMMANDS = [
     { name: '!buildHouse', description: 'Build a small wooden house block by block next to the player who asked.', params: [{ name: 'wood', type: 'string', optional: true }] },
 ];

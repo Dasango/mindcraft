@@ -12,7 +12,6 @@ import { Brain } from '../../dist/brain/index.js';
 const fail = (error, reason = 'no_effect', retryable = true) => ({ ok: false, error, reason, retryable });
 const ok = () => ({ ok: true, error: null, reason: null, retryable: false });
 
-/* ---------- prompts ---------- */
 
 test('phase4 prompts: reflex and planner prompts are compact and carry memory, task state and the T45 rule', () => {
     const memory = new MemoryManager({ bot: 'Mateo' });
@@ -39,7 +38,6 @@ test('phase4 prompts: reflex and planner prompts are compact and carry memory, t
     assert.ok(p.system.length < 2000, 'planner system stays compact: ' + p.system.length);
 });
 
-/* ---------- guardrails ---------- */
 
 test('phase4 guardrails: T42 idle pickup guard blocks stray givePlayer / plan structurally', () => {
     let g = checkIdlePickupGuard({ event: 'bot_pickup', hasActivePlan: false, hasActiveDelivery: false, action: { name: 'givePlayer', params: {} }, plan: false });
@@ -77,7 +75,6 @@ test('phase4 guardrails: T44 duplicate givePlayer blocked by the task machine', 
     assert.equal(checkDuplicateTerminalAction(null, give).allowed, true);
 });
 
-/* ---------- reflex / planner engines ---------- */
 
 test('phase4 ReflexEngine: parses fenced/chatty JSON and applies guardrails', () => {
     const eng = new ReflexEngine();
@@ -143,7 +140,6 @@ test('phase4 PlannerEngine: parses chatty JSON, prunes redundant collectBlocks (
     assert.equal(inventoryFirstSkip({ name: 'goTo', params: {} }, { oak_log: 3 }).skip, false);
 });
 
-/* ---------- StepRunner ---------- */
 
 function loadedMachine(steps, opts = {}) {
     const m = new TaskStateMachine({ bot: 'Mateo', ...opts });
@@ -215,7 +211,6 @@ test('phase4 StepRunner: duplicate givePlayer in the same plan is not executed t
     assert.equal(out.state, 'DONE');
 });
 
-/* ---------- Mineflayer probe ---------- */
 
 function mockBot(world, pos = { x: 0.5, y: 64, z: 0.5 }, canSee = null) {
     const bot = {
@@ -233,15 +228,10 @@ function mockBot(world, pos = { x: 0.5, y: 64, z: 0.5 }, canSee = null) {
 
 test('phase4 probe: buried sand and underwater dirt are rejected, surface blocks ranked', () => {
     const world = {
-        // surface sand at (3,63,0): air above
         '3,63,0': 'sand',
-        // buried sand at (2,60,0): surrounded by stone
         '2,60,0': 'sand',
-        // underwater dirt at (4,62,3): water above
         '4,62,3': 'dirt', '4,63,3': 'water',
-        // surface dirt at (-2,63,1)
         '-2,63,1': 'dirt',
-        // unloaded chunk
         '9,63,9': null,
     };
     const bot = mockBot(world);
@@ -277,7 +267,6 @@ test('phase4 probe: line of sight from canSeeBlock boosts ranking', () => {
     assert.equal(sel.selected[0].lineOfSight, true);
 });
 
-/* ---------- wiring into mcp/brain.js ---------- */
 
 const SPEC = [
     { name: 'goTo', params: [{ name: 'target', type: 'Target', accepts: ['player', 'block_loc'] }, { name: 'closeness', type: 'float', optional: true }] },
@@ -325,7 +314,7 @@ test('phase4 wiring: brain skips a planned collectBlocks when the inventory alre
         ], continue: false }
         : { say: 'Voy', action: null, plan: true });
     const logs = [];
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, arrivalNotice: false, log: (...a) => logs.push(a.join(' ')) });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, arrivalNotice: false, log: (...a) => logs.push(a.join(' ')) });
     await brain.handle('Mateo', chat('traeme 3 de tierra'));
     await sleep(1800);
     assert.equal(bridge.cmds.filter(c => c.name === 'collectBlocks').length, 0, JSON.stringify(bridge.cmds));
@@ -338,7 +327,7 @@ test('phase4 wiring: brain does not skip collectBlocks when inventory lacks the 
     const fetch = mockFetch((req) => req.isPlanner
         ? { goal: 'bring dirt', steps: [{ action: { name: 'collectBlocks', params: { type: 'dirt', num: 3 } }, say: '' }], continue: false }
         : { say: 'Voy', action: null, plan: true });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, arrivalNotice: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, arrivalNotice: false, log: () => {} });
     await brain.handle('Mateo', chat('traeme 3 de tierra'));
     await sleep(1800);
     assert.ok(bridge.cmds.filter(c => c.name === 'collectBlocks').length >= 1);
@@ -347,7 +336,7 @@ test('phase4 wiring: brain does not skip collectBlocks when inventory lacks the 
 test('phase4 wiring: failed mining action is recorded as ok=false in recentResults', async () => {
     const bridge = fakeBridge({}, (name) => name === 'collectBlocks' ? { result: 'Don\'t have right tools to break obsidian.', error: null } : { result: 'ok', error: null });
     const fetch = mockFetch(() => ({ say: 'trying', action: { name: 'collectBlocks', params: { type: 'obsidian', num: 1 } }, plan: false }));
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, arrivalNotice: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, arrivalNotice: false, log: () => {} });
     await brain.handle('Mateo', chat('mine obsidian'));
     await sleep(80);
     const results = brain._recentResults('Mateo');

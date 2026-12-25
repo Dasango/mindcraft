@@ -119,8 +119,8 @@ test('Stage 2 loads ONLY requested category tools and targeted memory, and respe
     }
 });
 
-test('MINDCRAFT_BRAIN=0 keeps server in agent-agnostic mode with zero API keys', () => {
-    const mode = resolveServerMode({ MINDCRAFT_BRAIN: '0' });
+test('server always runs in agent-agnostic mode driven by the external MCP host agent', () => {
+    const mode = resolveServerMode({});
     assert.equal(mode.brainEnabled, false);
     assert.equal(mode.mode, 'agent-agnostic');
 });

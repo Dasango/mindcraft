@@ -1,5 +1,4 @@
 import { ChatCadenceGuard } from './human_polish.js';
-import { parseBrainEnabled } from './config.js';
 import { spawn, execSync } from 'node:child_process';
 import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
@@ -410,18 +409,12 @@ export class MindServerBridge {
         if (!(await this._ensureConnected(3000)))
             return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         const text = String(message);
-        if (!parseBrainEnabled(this.env?.MINDCRAFT_BRAIN)) {
-            const res = await this.runCommand(agent, 'say', { message: text });
-            if (res?.error)
-                return { error: res.error, agent };
-            this._touchActivity(agent);
-            this._pushInbox({ agent, to: agent, from, text, kind: 'chat_sent' });
-            return { sent: true, agent, via: 'say', result: res?.result ?? null };
-        }
+        const res = await this.runCommand(agent, 'say', { message: text });
+        if (res?.error)
+            return { error: res.error, agent };
         this._touchActivity(agent);
-        this.socket.emit('send-message', agent, { from, message: text });
         this._pushInbox({ agent, to: agent, from, text, kind: 'chat_sent' });
-        return { sent: true, agent };
+        return { sent: true, agent, via: 'say', result: res?.result ?? null };
     }
     async getHistory(agent_name: any, options: any = {}) {
         const name = agent_name ?? this.defaultAgentName();

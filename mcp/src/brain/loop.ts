@@ -7,7 +7,7 @@ import { MemoryManager } from '../memory/index.js';
 import { normalizeMemoryOps, legacyFactsToOps, deedKey, compactMemoryLines, normalizePlanIntent, noticedValuables } from './thinking.js';
 import { miningFailureCode, miningSucceeded } from '../world/events.js';
 import { bestWeaponInInventory, combatPrep, droppedGearLine, shouldKeepFighting, CRITICAL_HEALTH } from '../combat/helpers.js';
-import { DEFAULT_ENDPOINT, DEFAULT_REFLEX_MODEL, DEFAULT_PLANNER_MODEL, HIDDEN, VIRTUAL_COMMANDS, BUILD_RULE, bare, EPHEMERAL_ACTIONS, itemsLabel, REFLEX_RULES, PLANNER_RULES, loadApiKey, clampToDomain, validateCraftAction, compactCommands, parseJsonReply, normalizeAction, MEMORY_TTL, ageLabel, chatGate, restoreBrainMemory, inventoryDelta, deltaLine, takeLease, } from './helpers.js';
+import { HIDDEN, VIRTUAL_COMMANDS, BUILD_RULE, bare, EPHEMERAL_ACTIONS, itemsLabel, REFLEX_RULES, PLANNER_RULES, clampToDomain, validateCraftAction, compactCommands, parseJsonReply, normalizeAction, MEMORY_TTL, ageLabel, chatGate, restoreBrainMemory, inventoryDelta, deltaLine, takeLease, } from './helpers.js';
 export class Brain {
     _event_last: any;
     _last_player_text: any;
@@ -18,7 +18,7 @@ export class Brain {
     _onEvent: any;
     _pickup_buf: any;
     _spec: any;
-    api_key: any;
+    call_model: any;
     arrival_notice: any;
     bots: any;
     bridge: any;
@@ -49,11 +49,11 @@ export class Brain {
     world_events: any;
     constructor(bridge: any, options: any = {}) {
         this.bridge = bridge;
-        this.api_key = options.apiKey ?? null;
-        this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT;
-        this.reflex_model = options.reflexModel ?? DEFAULT_REFLEX_MODEL;
-        this.planner_model = options.plannerModel ?? DEFAULT_PLANNER_MODEL;
-        this.enabled = !!options.enabled && !!this.api_key;
+        this.call_model = typeof options.callModel === 'function' ? options.callModel : null;
+        this.endpoint = options.endpoint ?? null;
+        this.reflex_model = options.reflexModel ?? 'reflex';
+        this.planner_model = options.plannerModel ?? 'planner';
+        this.enabled = !!options.enabled && (!!this.call_model || typeof options.fetch === 'function');
         this.log = options.log ?? ((...a: any) => console.error('[brain]', ...a));
         this.fetch = options.fetch ?? globalThis.fetch;
         this.bots = {};
@@ -107,7 +107,7 @@ export class Brain {
     status() {
         return {
             lease: this.lease_file ? { file: this.lease_file, held_by_me: !!this._lease_held } : null,
-            enabled: this.enabled, has_api_key: !!this.api_key, endpoint: this.endpoint,
+            enabled: this.enabled, endpoint: this.endpoint,
             reflex_model: this.reflex_model, planner_model: this.planner_model, cost: this.cost,
             bots: Object.fromEntries(Object.entries(this.bots).map(([n, b]: any) => [n, { plan: b.plan, recent: b.history.slice(-6) }])),
             recent_reflexes: this.metrics.slice(-15),
@@ -119,7 +119,7 @@ export class Brain {
         if (planner_model)
             this.planner_model = planner_model;
         if (on !== undefined)
-            this.enabled = !!on && !!this.api_key;
+            this.enabled = !!on && (!!this.call_model || typeof this.fetch === 'function');
         return this.status();
     }
     _bot(name: any) {
@@ -469,15 +469,17 @@ export class Brain {
         const timer = setTimeout(() => ctrl.abort(), timeout_ms);
         const t0 = Date.now();
         try {
+            if (this.call_model)
+                return await this.call_model(model, system, user, { timeout_ms, max_tokens });
             const body: any = { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens, temperature: 0.3, response_format: { type: 'json_object' } };
             if (!this._no_reasoning_flag.has(model))
                 body.reasoning = { enabled: false };
-            let res = await this.fetch(this.endpoint, { method: 'POST', signal: ctrl.signal, headers: { Authorization: 'Bearer ' + this.api_key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            let res = await this.fetch(this.endpoint, { method: 'POST', signal: ctrl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             let json = await res.json();
             if (!res.ok && /reasoning/i.test(JSON.stringify(json)) && body.reasoning) {
                 this._no_reasoning_flag.add(model);
                 delete body.reasoning;
-                res = await this.fetch(this.endpoint, { method: 'POST', signal: ctrl.signal, headers: { Authorization: 'Bearer ' + this.api_key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                res = await this.fetch(this.endpoint, { method: 'POST', signal: ctrl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
                 json = await res.json();
             }
             if (!res.ok)
@@ -1433,14 +1435,3 @@ export class Brain {
     }
 }
 const JUNK_RE = /^(the command has no name|exiting\.?|restarting\.?|command '.*' does not exist\.?|.* is not a command\.?|picking up item!?|.*\bcommand (failed|executed)\b.*)$/i;
-export function brainFromEnv(bridge: any, repo_root: any, env: any = process.env, log?: any) {
-    const apiKey = loadApiKey(repo_root, env);
-    return new Brain(bridge, {
-        apiKey, log,
-        leaseFile: env.MINDCRAFT_BRAIN_LEASE === '0' ? null : path.join(repo_root, 'mcp', 'data', 'brain-lease.json'),
-        enabled: env.MINDCRAFT_BRAIN !== '0',
-        endpoint: env.MINDCRAFT_BRAIN_ENDPOINT || DEFAULT_ENDPOINT,
-        reflexModel: env.MINDCRAFT_BRAIN_MODEL || DEFAULT_REFLEX_MODEL,
-        plannerModel: env.MINDCRAFT_PLANNER_MODEL || env.MINDCRAFT_BRAIN_MODEL || DEFAULT_PLANNER_MODEL,
-    });
-}

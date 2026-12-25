@@ -85,7 +85,6 @@ function mockFetch(replies) {
     return fn;
 }
 
-// --- T31 ---
 test('T31 clampToDomain, compactCommands hints, normalizeAction, and sanitizeCommandParams', () => {
     assert.equal(clampToDomain(50, { type: 'int', domain: [3, 33] }), 32);
     assert.equal(clampToDomain(1, { type: 'int', domain: [3, 33] }), 3);
@@ -110,7 +109,6 @@ test('T31 clampToDomain, compactCommands hints, normalizeAction, and sanitizeCom
     assert.ok(sanitizeCommandParams('craftRecipe', { recipe_name: 'blanks', num: 2 }).error);
 });
 
-// --- T32 ---
 test('T32 validateCraftAction resolves planks from inventory logs and rejects invalid/zero crafts', () => {
     assert.equal(validateCraftAction({ recipe_name: 'oak_planks', num: 0 }, {}).ok, false);
     assert.equal(validateCraftAction({ recipe_name: 'blanks', num: 2 }, {}).ok, false);
@@ -138,7 +136,7 @@ test('T32 builder never calls craftRecipe with num=0 when logs are 0 and skips d
             calls.push({ name, params });
             if (name === 'locate') return { result: 'Player Alejo28mil is at (0, 64, 0), 2 blocks away.' };
             if (name === 'blockAt') return { result: 'Block at (0, 63, 0): grass_block' };
-            if (name === 'collectBlocks') return { result: 'collected 0' }; // failed to get logs -> inv.oak_log stays 0
+            if (name === 'collectBlocks') return { result: 'collected 0' };
             return { result: 'ok' };
         },
     };
@@ -147,7 +145,6 @@ test('T32 builder never calls craftRecipe with num=0 when logs are 0 and skips d
     assert.equal(crafts.length, 0, 'should not call craftRecipe with num=0 or duplicate furniture: ' + JSON.stringify(crafts));
 });
 
-// --- T29 ---
 test('T29 inventoryPickupDelta ignores first snapshot and detects positive gains only', () => {
     assert.equal(inventoryPickupDelta(undefined, { inventory: { counts: { cobblestone: 10 } } }), null);
     assert.equal(inventoryPickupDelta({ inventory: { counts: { cobblestone: 10 } } }, { inventory: { counts: { cobblestone: 8 } } }), null);
@@ -160,66 +157,54 @@ test('T29 inventoryPickupDelta ignores first snapshot and detects positive gains
 test('T29 Brain batches rapid pickups into one event and suppresses during active collectBlocks', async () => {
     const bridge = fakeBridge();
     const fetchFn = mockFetch([{ say: 'Gracias por la piedra', action: null, plan: false }]);
-    const brain = new Brain(bridge, { apiKey: 'test', enabled: true, fetch: fetchFn, pickupDebounceMs: 40, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch: fetchFn, pickupDebounceMs: 40, idleWander: false, log: () => {} });
 
-    brain._bot('Mateo').last_chat_t = Date.now(); brain._bot('Mateo').last_text = 'guarda la piedra'; // (T42) player talked about items recently, so pickups may wake the brain
-    // Rapid pickups while idle -> batched into 1 model call
+    brain._bot('Mateo').last_chat_t = Date.now(); brain._bot('Mateo').last_text = 'guarda la piedra';
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16 } } });
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 16, oak_log: 8 } } });
     await sleep(90);
     assert.equal(fetchFn.seen.length, 1);
     assert.match(fetchFn.seen[0].user, /Mateo picked up: 32 cobblestone, 8 oak_log/);
 
-    // Suppressed while actively mining in collectBlocks
     brain._bot('Mateo').action = { name: 'collectBlocks', params: { type: 'stone', num: 10 }, done: false };
     brain.onGameEvent({ type: 'bot_pickup', agent: 'Mateo', detail: { items: { cobblestone: 5 } } });
     await sleep(90);
     assert.equal(fetchFn.seen.length, 1, 'should not trigger reflex while collectBlocks is running');
 });
 
-// --- T30 ---
 test('T30 Brain starts background idle wander when idle and cancels it on new message', async () => {
     const bridge = fakeBridge();
     const fetchFn = mockFetch([
         { say: 'Aquí espero', action: null, plan: false },
         { say: 'Voy', action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, plan: false },
     ]);
-    const brain = new Brain(bridge, { apiKey: 'test', enabled: true, fetch: fetchFn, idleWanderMs: 40, idleWander: true, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch: fetchFn, idleWanderMs: 40, idleWander: true, log: () => {} });
 
     await brain.onPlayerChat({ kind: 'player_chat', from: 'Alejo28mil', text: 'espérame', channel: 'public', routed_to: ['Mateo'] });
     await sleep(90);
     assert.ok(bridge.cmds.some(c => c.name === 'wander' && c.params.radius >= 3 && c.params.radius <= 32), 'idle wander should have started');
-    // Background idle wander must not pollute history
     assert.ok(!brain._bot('Mateo').history.some(h => h.includes('did wander')), 'idle wander should not clutter history');
 });
 
-// --- T24 & T26 ---
 test('T24 preserves active goal on mid-task update and T26 includes nearby dropped items & blocks in context', async () => {
     const bridge = fakeBridge({ stone_pickaxe: 1 });
     const fetchFn = mockFetch([
-        // Reflex for mid-task update
         { say: 'Ok, voy por los hornos', action: { name: 'craftRecipe', params: { recipe_name: 'furnace', num: 2 } }, plan: true },
-        // Planner round 0 for mid-task update
         { goal: 'bring 2 furnaces', steps: [{ action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, say: '' }], continue: false },
-        // Planner verify round
         { goal: 'bring 2 furnaces', steps: [], continue: false },
     ]);
-    const brain = new Brain(bridge, { apiKey: 'test', enabled: true, fetch: fetchFn, idleWander: false, log: () => {} });
-    // Simulate an active plan in progress
+    const brain = new Brain(bridge, { enabled: true, fetch: fetchFn, idleWander: false, log: () => {} });
     brain._bot('Mateo').plan = { goal: 'mine stone and bring 2 furnaces', order: 'pica piedra y trae 2 hornos', steps: 2, at: 1, round: 0, remaining: ['collectBlocks', 'craftRecipe'] };
 
     await brain.onPlayerChat({ kind: 'player_chat', from: 'Alejo28mil', text: 'ya conseguí piedra', channel: 'public', routed_to: ['Mateo'] });
     await sleep(60);
 
-    // Reflex saw the active goal + T26 nearby items & blocks
     assert.match(fetchFn.seen[0].user, /Active goal: mine stone and bring 2 furnaces/);
     assert.match(fetchFn.seen[0].user, /Nearby dropped items: dark_oak_log x12 at \[12,64,-3\]/);
     assert.match(fetchFn.seen[0].user, /Nearby blocks: dark_oak_log, stone, crafting_table/);
-    // Planner saw the previous interrupted goal
     assert.match(fetchFn.seen[1].user, /Previous interrupted goal: "mine stone and bring 2 furnaces"/);
 });
 
-// --- T27 ---
 test('T27 equipBestToolForBlock picks highest-tier matching tool and unequips stick when no tool helps', async () => {
     const equipped = [];
     let unequipped = false;
@@ -238,7 +223,6 @@ test('T27 equipBestToolForBlock picks highest-tier matching tool and unequips st
     assert.deepEqual(equipped, ['iron_axe']);
     assert.equal(unequipped, false);
 
-    // No axe, holding a stick -> should unequip stick so it doesn't chop wood with a stick
     const botWithStick = {
         heldItem: stick,
         inventory: { items: () => [stick], emptySlotCount: () => 5 },

@@ -2,7 +2,7 @@
     "name": "mindcraft-mcp",
     "private": true,
     "type": "module",
-    "description": "Keyless MCP server for MindCraft: drives the bot with native MCP tool calls, no model API keys.",
+    "description": "MCP server for MindCraft: drives the bot with native MCP tool calls from any AI agent harness.",
     "scripts": {
         "start": "node server.js",
         "prestart": "npm run build",

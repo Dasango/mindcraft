@@ -1,4 +1,3 @@
-// Phase 5: decoupled bridge/server runtime and T47 agent-agnostic mode (MINDCRAFT_BRAIN=0).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -9,51 +8,28 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
-    loadMcpRuntimeConfig, parseBrainEnabled, isOffValue, BotEventBus,
+    loadMcpRuntimeConfig, isOffValue, BotEventBus,
     resolveServerMode, describeServerCapabilities,
 } from '../../dist/index.js';
 
 const mcp_root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const server_path = path.join(mcp_root, 'server.js');
-const TEST_MINDSERVER_PORT = '18099'; // nothing listens here; never the real world
+const TEST_MINDSERVER_PORT = '18099';
 
-/* ---------- config & mode ---------- */
 
-test('phase5 config: defaults are autonomous with safe typed values', () => {
+test('phase5 config: defaults are agent-agnostic with safe typed values', () => {
     const cfg = loadMcpRuntimeConfig({});
-    assert.equal(cfg.brainEnabled, true);
-    assert.equal(cfg.brainFlag, null);
     assert.equal(cfg.keepBotRunning, false);
     assert.equal(cfg.minecraftHost, null);
     assert.equal(cfg.minecraftPort, null);
     assert.equal(cfg.mindserverPort, 8080);
     assert.equal(cfg.dataDir, null);
     const mode = resolveServerMode({});
-    assert.equal(mode.brainEnabled, true);
-    assert.equal(mode.mode, 'autonomous');
-    assert.match(mode.reason, /unset/);
-});
-
-test('phase5 mode: 0/false/off/no (any case) select agent-agnostic', () => {
-    for (const v of ['0', 'false', 'off', 'no', 'FALSE', ' Off ', 'NO']) {
-        const mode = resolveServerMode({ MINDCRAFT_BRAIN: v });
-        assert.equal(mode.brainEnabled, false, `value ${JSON.stringify(v)}`);
-        assert.equal(mode.mode, 'agent-agnostic');
-        assert.equal(loadMcpRuntimeConfig({ MINDCRAFT_BRAIN: v }).brainEnabled, false);
-        assert.match(describeServerCapabilities(mode), /agent-agnostic/);
-    }
+    assert.equal(mode.brainEnabled, false);
+    assert.equal(mode.mode, 'agent-agnostic');
+    assert.match(describeServerCapabilities(mode), /agent-agnostic/);
     assert.equal(isOffValue('0'), true);
     assert.equal(isOffValue(undefined), false);
-    assert.equal(parseBrainEnabled(''), true);
-});
-
-test('phase5 mode: 1/true/on and unknown values keep autonomous', () => {
-    for (const v of ['1', 'true', 'on', 'yes', 'anything']) {
-        const mode = resolveServerMode({ MINDCRAFT_BRAIN: v });
-        assert.equal(mode.brainEnabled, true, `value ${JSON.stringify(v)}`);
-        assert.equal(mode.mode, 'autonomous');
-        assert.match(describeServerCapabilities(mode), /autonomous/);
-    }
 });
 
 test('phase5 config: parses host, ports, data dir and keep-running with fallbacks', () => {
@@ -76,7 +52,6 @@ test('phase5 config: parses host, ports, data dir and keep-running with fallback
     assert.equal(bad.mindserverPort, 8080);
 });
 
-/* ---------- event bus ---------- */
 
 const ev = (type, extra = {}) => ({ type, agent: 'Mateo', t: 1, ...extra });
 
@@ -121,7 +96,6 @@ test('phase5 bus: a throwing listener never breaks other listeners or the emitte
     await new Promise(r => setTimeout(r, 10));
     assert.deepEqual(seen, ['second', 'wild']);
     assert.deepEqual(errors.sort(), ['async boom', 'boom']);
-    // without an error handler it still isolates
     const plain = new BotEventBus();
     let ok = false;
     plain.on('*', () => { throw new Error('x'); });
@@ -130,13 +104,10 @@ test('phase5 bus: a throwing listener never breaks other listeners or the emitte
     assert.equal(ok, true);
 });
 
-/* ---------- server.js honours MINDCRAFT_BRAIN ---------- */
 
-async function runServer(brainFlag) {
+async function runServer() {
     const tmp = mkdtempSync(path.join(os.tmpdir(), 'mcp-phase5-'));
     const env = { ...process.env, MINDSERVER_PORT: TEST_MINDSERVER_PORT, MINDCRAFT_BOT_STORE_DIR: path.join(tmp, 'bots') };
-    delete env.MINDCRAFT_BRAIN;
-    if (brainFlag !== undefined) env.MINDCRAFT_BRAIN = brainFlag;
     const client = new Client({ name: 'phase5-test', version: '0.1.0' });
     const transport = new StdioClientTransport({ command: process.execPath, args: [server_path], env, stderr: 'pipe' });
     let stderr = '';
@@ -155,23 +126,13 @@ async function runServer(brainFlag) {
 
 const CORE_TOOLS = ['start_bot', 'bot_status', 'stop_bot', 'list_agents', 'get_state', 'get_history', 'send_chat', 'set_mode', 'run_command'];
 
-for (const flag of ['0', 'false', 'off']) {
-    test(`phase5 server: MINDCRAFT_BRAIN=${flag} runs agent-agnostic without instantiating the brain`, async () => {
-        const r = await runServer(flag);
-        for (const tool of CORE_TOOLS) assert.ok(r.names.includes(tool), `missing tool ${tool}`);
-        assert.ok(!r.names.includes('brain_status'), 'brain tools must not be registered without a brain');
-        assert.ok(!r.names.includes('set_brain'));
-        assert.match(r.stderr, /agent-agnostic/);
-        assert.match(r.stderr, /brain: off \(not instantiated\)/);
-        assert.match(r.stderr, /mindcraft-mcp running on stdio/);
-        assert.doesNotMatch(r.stderr, /brain lease (taken|held)/);
-    });
-}
-
-test('phase5 server: MINDCRAFT_BRAIN unset keeps the built-in brain wiring (backwards compatible)', async () => {
-    const r = await runServer(undefined);
-    for (const tool of CORE_TOOLS) assert.ok(r.names.includes(tool), `missing tool ${tool}`);
-    assert.ok(r.names.includes('brain_status'), 'brain_status is registered when the brain exists');
-    assert.match(r.stderr, /mindcraft-mcp brain: (on|off) \(reflex /);
-    assert.doesNotMatch(r.stderr, /agent-agnostic/);
+test('phase5 server: runs agent-agnostic without instantiating the brain', async () => {
+    const r = await runServer();
+    for (const tool of CORE_TOOLS) assert.ok(r.names.includes(tool), 'missing tool ' + tool);
+    assert.ok(!r.names.includes('brain_status'), 'brain tools must not be registered without a brain');
+    assert.ok(!r.names.includes('set_brain'));
+    assert.match(r.stderr, /agent-agnostic/);
+    assert.match(r.stderr, /brain: off \(not instantiated\)/);
+    assert.match(r.stderr, /mindcraft-mcp running on stdio/);
+    assert.doesNotMatch(r.stderr, /brain lease (taken|held)/);
 });

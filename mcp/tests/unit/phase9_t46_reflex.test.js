@@ -1,4 +1,3 @@
-// T46 shoreline / dig-under fix + zero-LLM idle wander and anti-drowning reflexes (MINDCRAFT_BRAIN=0).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterSurfaceBlocks, isUnderwater, touchesFluid } from '../../../src/agent/library/surface_filter.js';
@@ -6,7 +5,6 @@ import {
     IdleReflexLoop, resolveReflexConfig, isPassiveTool, isHeadUnderwater, isBotIdle,
 } from '../../dist/index.js';
 
-// fake world: map "x,y,z" -> block name (default stone = solid)
 function fakeBot(blocks, botPos = { x: 0, y: 64, z: 0 }) {
     const key = (x, y, z) => x + ',' + y + ',' + z;
     const mk = (x, y, z) => ({ x, y, z, offset(dx, dy, dz) { return mk(x + dx, y + dy, z + dz); } });
@@ -18,10 +16,8 @@ function fakeBot(blocks, botPos = { x: 0, y: 64, z: 0 }) {
     return { bot, block };
 }
 
-/* ---------------- T46 surface filter ---------------- */
 
 test('T46 shoreline: sand with water on one side (air above) is rejected', () => {
-    // beach sand at y=63, water touching its east side at the same level, air above the sand
     const { bot, block } = fakeBot({ '4,64,0': 'air', '5,63,0': 'water', '9,64,0': 'air' });
     const shore = block('sand', 4, 63, 0);
     const dry = block('sand', 9, 63, 0);
@@ -50,7 +46,6 @@ test('T46 submerged: riverbed sand with water above is rejected', () => {
 });
 
 test('T46 shoreline: open neighbour with water above it (bot would stand in water beside) is rejected', () => {
-    // sand at y=62; its north neighbour (4,62,1) is air, and (4,63,1) above that air is water
     const { bot, block } = fakeBot({ '4,63,0': 'air', '4,62,1': 'air', '4,63,1': 'water', '8,63,0': 'air' });
     const near = block('sand', 4, 62, 0);
     const dry = block('sand', 8, 62, 0);
@@ -59,7 +54,6 @@ test('T46 shoreline: open neighbour with water above it (bot would stand in wate
 });
 
 test('T46 dig-under: sand below the ground the bot stands on is dropped when ground-level sand exists', () => {
-    // bot feet at y=64, ground at y=63. Sand at y=61 is under the surface (digging it = sinking down).
     const { bot, block } = fakeBot({ '3,64,0': 'air', '3,63,0': 'air', '3,62,0': 'air', '7,64,0': 'air' });
     const deep = block('sand', 3, 61, 0);
     const ground = block('sand', 7, 63, 0);
@@ -84,7 +78,6 @@ test('T46: dry exposed sand on flat ground is still selected', () => {
     assert.deepEqual(filterSurfaceBlocks(bot, [sand]).selected, [sand]);
 });
 
-/* ---------------- zero-LLM reflexes ---------------- */
 
 function fakeBridge(state) {
     const calls = [];
@@ -106,7 +99,7 @@ const flush = () => new Promise(r => setTimeout(r, 5));
 
 test('reflex config: on only in agent-agnostic mode; MCP_IDLE_WANDER=0 disables wander only', () => {
     assert.deepEqual(resolveReflexConfig({}, true), { enabled: false, wanderEnabled: false, drownEnabled: false });
-    assert.deepEqual(resolveReflexConfig({ MINDCRAFT_BRAIN: '0' }, false), { enabled: true, wanderEnabled: true, drownEnabled: true });
+    assert.deepEqual(resolveReflexConfig({}, false), { enabled: true, wanderEnabled: true, drownEnabled: true });
     assert.deepEqual(resolveReflexConfig({ MCP_IDLE_WANDER: '0' }, false), { enabled: true, wanderEnabled: false, drownEnabled: true });
     assert.deepEqual(resolveReflexConfig({ MCP_ANTI_DROWN: 'off' }, false), { enabled: true, wanderEnabled: true, drownEnabled: false });
     assert.equal(resolveReflexConfig({ MCP_IDLE_REFLEX: '1' }, true).enabled, true);
@@ -124,7 +117,6 @@ test('idle wander triggers only after the idle threshold', async () => {
     t += 10000;
     await loop.tick();
     assert.equal(bridge.calls.length, 0, 'no wander before 20 s');
-    // listening does not reset the idle clock
     loop.onToolStart('wait_for_chat', { agent: 'Mateo' });
     loop.onToolEnd('wait_for_chat', { agent: 'Mateo' });
     t += 11000;
@@ -149,7 +141,7 @@ test('idle wander yields when an acting MCP tool call runs, and the clock restar
     const b = loop.bots.get('Mateo');
     assert.equal(b.wanderRunning, false, 'idle wander yields to the tool call');
     assert.equal(b.acting, 1);
-    t += 30000; // long tool call
+    t += 30000;
     bridge.states.Mateo = idleState();
     await loop.tick();
     assert.equal(bridge.calls.filter(c => c.name === 'wander').length, 1, 'no wander while a tool call is running');

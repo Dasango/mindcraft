@@ -60,8 +60,8 @@ All paths relative to `mcp/`:
   - `create.ts` — Clean orchestrator wiring `McpServer`, `ScenarioManager`, per-bot `MemoryManager`, reflex tracking, and bridge hooks.
   - `scenarios.ts` — `ScenarioManager` managing `general` / `combat` / `building` tool groups, `MCP_VISION`, and `sendToolListChanged()`.
   - `tools/` — Focused tool registrars: `context.ts`, `lifecycle.ts`, `perception.ts`, `memory.ts`, `building.ts`, `combat.ts`, `commands.ts`, `index.ts`.
-  - `main.ts` — Stdio bootstrap wiring bridge, optional brain, and zero-LLM idle reflexes.
-  - `mode.ts` — Resolves `MINDCRAFT_BRAIN` (`agent-agnostic` vs `autonomous`).
+  - `main.ts` — Stdio bootstrap wiring bridge, and zero-LLM idle reflexes.
+  - `mode.ts` — Reports the `agent-agnostic` server mode.
 - `src/bridge/` — MindServer socket.io bridge & runtime facade:
   - `mindserver.ts` — `MindServerBridge` facade (socket.io, process lifecycle, log tailing, chat routing, async jobs, state).
   - `lifecycle_events.ts` — `LifecycleEventBuffer`, urgent wakeup payload builder, `buildIdleHint`, semantic fact loader.
@@ -72,7 +72,7 @@ All paths relative to `mcp/`:
   - `helpers.ts`, `config.ts` — Node 20 resolution, param sanitization, runtime config.
 - `src/builder/` — Persistent blueprints (`plans.ts`), shape-agnostic 3D flood-fill shelter scanner (`shelter.ts`), and block-by-block house helper (`house.ts`).
 - `src/memory/` — 6-tier TTL semantic/episodic/working memory (`index.ts`, `semantic.ts`, `episodic.ts`, `working.ts`).
-- `src/brain/` — Optional built-in model-driven brain (`loop.ts`, `reactive.ts`, `planner.ts`, `reflex.ts`, `thinking.ts`, `prompts.ts`, `guardrails.ts`, `tool_registry.ts`, `helpers.ts`).
+- `src/brain/` — Deterministic brain helpers and the test-injectable loop (`loop.ts`, `reactive.ts`, `planner.ts`, `reflex.ts`, `thinking.ts`, `prompts.ts`, `guardrails.ts`, `tool_registry.ts`, `helpers.ts`).
 - `src/live/`, `src/world/`, `src/combat/`, `src/schemas/`, `src/store/`, `src/state/`, `src/perception/`, `src/execution/`, `src/types/` — Pure log/event parsers, rolling block-change buffer, combat helpers, Zod schemas, atomic JSON store, task state machine, and shared types.
 - `dist/`, `data/`, `tests/` — Compiled JS, persisted runtime data (`bots/<name>.json`, `bots/<name>.memory.json`, `bots/<name>.plans.json`, `screenshots/`), and unit/integration tests.
 
@@ -109,7 +109,7 @@ All paths relative to `mcp/`:
 
 ## Dual-Brain Architecture (`feat/dual-brain-architecture`)
 
-All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit test files, door-closing untouched, `MINDCRAFT_BRAIN=0` zero-API-key compatible):
+All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit test files, door-closing untouched):
 
 1. **Phase 1 — System 1 BT + GOAP (`mcp/src/brain/bt.ts`, `mcp/src/brain/goap.ts`)**: Deterministic zero-token Behavior Tree (hazard avoidance, critical health evasion, auto-eat, stuck recovery, night awareness) ticked inside `IdleReflexLoop`, plus backward-chaining GOAP prerequisite planner/executor exposed via `solve_goal`.
 2. **Phase 2 — Parametric 3D DSL + Grounding + Ephemeral Scaffolding (`mcp/src/builder/dsl.ts`, `grounding.ts`, `scaffolding.ts`)**: Named-part architectural DSL compiled into strict bottom-up `y`-ascending layers with BOM and support validation, terrain heightmap foundation skirts, and reverse-order ephemeral scaffold teardown via `build_architecture`.

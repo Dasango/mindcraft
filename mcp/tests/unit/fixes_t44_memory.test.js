@@ -54,7 +54,6 @@ const hurt = () => ({ type: 'game_hurt', agent: 'Mateo', detail: { source: 'game
 const count = (bridge, name) => bridge.cmds.filter(c => c.name === name).length;
 const isHurtReq = (r) => /GAME EVENT, not chat: Mateo was hit/.test(r.user);
 
-// Live log 19:13-19:15: delivery plan round 0 gave sand, the VERIFY round re-planned collect+goTo+give -> second handover.
 test('T44: verify round after a successful handover does not deliver the same items again', async () => {
     const bridge = fakeBridge({ sand: 1 });
     let plannerCalls = 0;
@@ -72,7 +71,7 @@ test('T44: verify round after a successful handover does not deliver the same it
         }
         return { say: 'Voy por arena', action: { name: 'collectBlocks', params: { type: 'sand', num: 1 } }, plan: true };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     await brain.handle('Mateo', chat('dame un bloque de arena'));
     await sleep(1800);
     assert.ok(plannerCalls >= 2, 'verify round ran');
@@ -91,7 +90,7 @@ test('T44: after a completed delivery, a hit does not restart collecting/deliver
         if (req.isPlanner) return { goal: 'Collect sand and give it', steps: [{ action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { sand: 1 } } } }], continue: false };
         return { say: 'Aqui tienes', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { sand: 1 } } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     await brain.handle('Mateo', chat('dame otro'));
     await sleep(100);
     assert.equal(count(bridge, 'givePlayer'), 1);
@@ -111,7 +110,7 @@ test('T44: a NEW player request after a delivery is still carried out (guard onl
         if (req.isArrival) return { say: 'x', give: null };
         return { say: 'Aqui tienes', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { sand: 1 } } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     await brain.handle('Mateo', chat('dame arena'));
     await brain.handle('Mateo', chat('dame otro'));
     assert.equal(count(bridge, 'givePlayer'), 2);
@@ -124,7 +123,7 @@ test('T44: finished dance is not resumed by a hit right after, nor 20 minutes la
         if (isHurtReq(req)) return { say: 'Claro, voy a seguir bailando', action: { name: 'dance', params: { seconds: 10, style: 'shift' } }, plan: false };
         return { say: 'Claro, ahi va!', action: { name: 'dance', params: { seconds: 10, style: 'shift' } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {}, now });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {}, now });
     await brain.handle('Mateo', chat('baila'));
     await sleep(30);
     assert.equal(count(bridge, 'dance'), 1);
@@ -145,7 +144,7 @@ test('T44: stale chat/actions age out of the active context, with ages shown whi
     const now = clock();
     const bridge = fakeBridge();
     const fetch = mockFetch(() => ({ say: '', action: null, plan: false }));
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {}, now });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {}, now });
     await brain.handle('Mateo', chat('baila'));
     brain._remember('Mateo', 'did dance {"seconds":10} -> done');
     let ctx = brain._context('Mateo');
@@ -165,7 +164,7 @@ test('T44: important completed facts survive past the short-term chat TTL', asyn
     const now = clock();
     const bridge = fakeBridge({ diamond: 1 });
     const fetch = mockFetch((req) => req.isArrival ? { say: '', give: null } : ({ say: 'Toma', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { diamond: 1 } } }, plan: false }));
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {}, now });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {}, now });
     await brain.handle('Mateo', chat('dame un diamante'));
     now.advance(30 * 60_000);
     const ctx = brain._context('Mateo');
@@ -178,12 +177,12 @@ test('T44: persisted memory keeps timestamps and facts; old untimestamped saved 
     const r = restoreBrainMemory(saved);
     assert.deepEqual(r.history_t, []);
     const bridge = fakeBridge({}, { get: () => saved });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch: mockFetch(() => ({})), idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch: mockFetch(() => ({})), idleWander: false, log: () => {} });
     assert.doesNotMatch(brain._context('Mateo'), /baila/);
 
     const t = Date.now();
     const saved2 = { meta: { brain: { history: ['Alejo28mil (public): hola'], history_t: [t], facts: [{ t, text: 'gave 1 diamond to Alejo28mil' }] } } };
-    const brain2 = new Brain(fakeBridge({}, { get: () => saved2 }), { apiKey: 't', enabled: true, fetch: mockFetch(() => ({})), idleWander: false, log: () => {} });
+    const brain2 = new Brain(fakeBridge({}, { get: () => saved2 }), { enabled: true, fetch: mockFetch(() => ({})), idleWander: false, log: () => {} });
     const ctx = brain2._context('Mateo');
     assert.match(ctx, /hola/);
     assert.match(ctx, /gave 1 diamond to Alejo28mil/);
@@ -191,7 +190,7 @@ test('T44: persisted memory keeps timestamps and facts; old untimestamped saved 
 
 test('T44: an interrupted in-progress plan is shown as interrupted only while fresh; stale prev_plan expires', async () => {
     const now = clock();
-    const brain = new Brain(fakeBridge(), { apiKey: 't', enabled: true, fetch: mockFetch(() => ({})), idleWander: false, log: () => {}, now });
+    const brain = new Brain(fakeBridge(), { enabled: true, fetch: mockFetch(() => ({})), idleWander: false, log: () => {}, now });
     const b = brain._bot('Mateo');
     b.prev_plan = { goal: 'bring wood', order: 'traeme madera', remaining: ['collectBlocks', 'givePlayer'], interrupted_at: now() };
     assert.match(brain._context('Mateo'), /Active goal: bring wood .*\(interrupted\)/);
@@ -204,7 +203,6 @@ const died = () => ({ type: 'game_died', agent: 'Mateo', detail: { source: 'game
 const isDiedReq = (r) => /GAME EVENT, not chat: Mateo died/.test(r.user);
 const isRepair = (r) => /wrongly answered\/repeated an earlier request/.test(r.user);
 
-// Live log 19:35:30-19:36:31
 test('MM-9: after a delivered sand, a hit reacts to the hit: phantom "Claro, voy por ella" is replaced by a model reaction', async () => {
     const bridge = fakeBridge({ sand: 1 });
     const fetch = mockFetch((req) => {
@@ -214,7 +212,7 @@ test('MM-9: after a delivered sand, a hit reacts to the hit: phantom "Claro, voy
         if (req.isPlanner) return { goal: 'x', steps: [], continue: false };
         return { say: '¡Claro, voy por ella!', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { sand: 1 } } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     await brain.handle('Mateo', chat('traeme una arena'));
     await sleep(50);
     assert.equal(count(bridge, 'givePlayer'), 1);
@@ -241,7 +239,7 @@ test('MM-9: death after a delivered sand does not speak the old delivery promise
         if (req.isPlanner) return { goal: 'x', steps: [], continue: false };
         return { say: 'Voy por ella', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { sand: 1 } } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     brain._bot('Mateo');
     await brain.handle('Mateo', chat('traeme una arena'));
     await sleep(50);
@@ -262,7 +260,7 @@ test('MM-9: if the repair model repeats the phantom line, nothing phantom is spo
         if (isDiedReq(req) || isRepair(req)) return { say: 'Claro, voy por ella!', action: null, plan: false };
         return { say: 'Claro, voy por ella!', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { sand: 1 } } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     await brain.handle('Mateo', chat('traeme una arena'));
     await sleep(50);
     brain.onGameEvent(died());
@@ -274,7 +272,7 @@ test('MM-9: a normal hit reaction (no stale action, new line) is spoken as-is wi
     const bridge = fakeBridge();
     const fetch = mockFetch((req) => isHurtReq(req) ? { say: 'Oye, cuidado!', action: { name: 'moveAway', params: { distance: 5 } }, plan: false } : { say: '', action: null });
     bridge.states.Mateo.nearby.creativePlayers = ['Alejo28mil'];
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, log: () => {} });
     brain.onGameEvent(hurt());
     await sleep(1000);
     assert.deepEqual(said(bridge), ['Oye, cuidado!']);
@@ -288,7 +286,7 @@ test('MM-9: what the bot says on an event turn and on arrival is remembered, and
         if (isDiedReq(req)) return { say: 'Auch, otra vez no!', action: null, plan: false };
         return { say: 'Voy para alla!', action: { name: 'goTo', params: { target: { player: 'Alejo28mil' } } }, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, arrivalNotice: true, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, arrivalNotice: true, log: () => {} });
     await brain.handle('Mateo', chat('ven'));
     await sleep(300);
     brain.onGameEvent(died());
@@ -297,7 +295,6 @@ test('MM-9: what the bot says on an event turn and on arrival is remembered, and
     assert.ok(h.includes('me (said): Voy para alla!'), 'chat reply recorded');
     assert.ok(h.includes('me (said): Ya llegue, aqui estoy!'), 'arrival line recorded: ' + JSON.stringify(h));
     assert.ok(h.includes('me (said): Auch, otra vez no!'), 'event reaction recorded');
-    // crowd the history with dodge-like movement lines
     for (let i = 0; i < 9; i++) brain._remember('Mateo', 'did goTo {"target":{"block_loc":[' + i + ',68,-60]},"closeness":2} -> done');
     await brain.handle('Mateo', chat('que dijiste?'));
     const q = fetch.seen[fetch.seen.length - 1];
@@ -305,7 +302,6 @@ test('MM-9: what the bot says on an event turn and on arrival is remembered, and
     assert.match(q.user, /me \(said\): Auch, otra vez no!/);
 });
 
-// ---- (T42 follow-up) dirt thrown after a death must not produce a phantom "toma" ----
 const pickup = (items) => ({ type: 'bot_pickup', agent: 'Mateo', detail: { items } });
 const diedEv = () => ({ type: 'game_died', agent: 'Mateo', detail: { source: 'game', message: 'Mateo was slain by Alejo28mil' } });
 const saidMsgs = (bridge) => bridge.cmds.filter(c => c.name === 'say').map(c => c.params.message);
@@ -316,7 +312,7 @@ test('T42+: kill + dirt thrown 26s after "tramee una tierra" already delivered -
     const fetch = mockFetch((req) => /picked up/.test(req.user)
         ? { say: '¡Aquí tienes tu tierra, amigo!', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { dirt: 1 } } }, plan: false }
         : { say: '¡Otra vez no, por favor!', action: null, plan: false });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, log: () => {} });
     const b = brain._bot('Mateo');
     await brain.handle('Mateo', chat('tramee una tierra'));
     b.delivered = { seq: b.order_seq, player: 'Alejo28mil', items: { dirt: 1 }, t: Date.now() };
@@ -337,7 +333,7 @@ test('T42+: pickup without an active plan drops givePlayer regardless of chat la
         if (/picked up/.test(req.user)) return { say: 'picked up dirt', action: { name: 'givePlayer', params: { player_name: 'Alejo28mil', items: { dirt: 1 } } }, plan: true };
         return { say: 'ok', action: null, plan: false };
     });
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, log: () => {} });
+    const brain = new Brain(bridge, { enabled: true, fetch, idleWander: false, pickupDebounceMs: 20, log: () => {} });
     const b = brain._bot('Mateo');
     await brain.handle('Mateo', chat('hello'));
     b.action = { name: 'look', done: false };

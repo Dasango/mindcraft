@@ -44,7 +44,7 @@ function makeBridge(tmpDir, handlers = {}) {
     return bridge;
 }
 
-test('MCP memory tools persist across separate server instances with MINDCRAFT_BRAIN=0', async () => {
+test('MCP memory tools persist across separate server instances with the external MCP host agent', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-mem-'));
     try {
         const b1 = makeBridge(tmp);

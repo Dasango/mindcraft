@@ -72,7 +72,7 @@ test('parseDeathMessage and parsePlayerDeathLine parse structured JSON in any la
 test('player-kill awareness: when Mateo kills a player via structured event, combat stops and brain reacts', async () => {
     const bridge = fakeBridge();
     const seen = [];
-    const brain = new Brain(bridge, { apiKey: 't', enabled: true, idleWander: false, arrivalNotice: false, log: () => {}, fetch: mockFetch(() => ({ say: 'got you', action: null, plan: false }), seen) });
+    const brain = new Brain(bridge, { enabled: true, idleWander: false, arrivalNotice: false, log: () => {}, fetch: mockFetch(() => ({ say: 'got you', action: null, plan: false }), seen) });
     const b = brain._bot('Mateo');
     b.action = { name: 'attack', params: { target: { player: 'Alejo28mil' } }, done: false };
     brain.onGameEvent({ type: 'game_player_died', agent: 'Mateo', detail: { player: 'Alejo28mil', killer: 'Mateo', translate: 'death.attack.player', message: 'Alejo28mil was slain by Mateo', source: 'game' } });
