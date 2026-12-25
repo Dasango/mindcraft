@@ -1,13 +1,13 @@
-# AGENTS.md — MindCraft MCP Playbook for AI Agents
+﻿# AGENTS.md — MindCraft MCP Playbook for AI Agents
 
-## 1. AI Agent Quick Launch (Zero API Keys)
+## 1. AI Agent Quick Launch (Pure MCP)
 
 When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 52976"*):
 
-1. **Never create `keys.json` and never ask for API keys.** MCP mode is 100% keyless; you (Codex, Claude Code, OpenCode, Cursor, Pi, etc.) are the brain.
+1. **Pure MCP mode:** Your AI agent harness (Codex, Claude Code, OpenCode, Cursor, Pi, etc.) is the brain.
 2. **Never run `node main.js`** unless the user explicitly asks for legacy standalone MindCraft.
 3. **Node 20 LTS only (`v20.18.1`, never Node 22/24):** `npm install` at root, then `cd mcp && npm install && npm run build`.
-4. **Verify MCP tools (`start_bot`, `say`, `wait_for_chat`) are loaded first.** If not, do **not** run `mcp/server.js` from a shell; configure the harness (`~/.codex/config.toml`, `opencode.json`, `.mcp.json`) with `MINDCRAFT_BRAIN=0`, `MCP_KEEP_BOT_RUNNING=1`, Node 20, and `MCP_VISION=0` for text-only harnesses (leave unset for vision-capable harnesses like Codex), then ask the user to reload.
+4. **Verify MCP tools (`start_bot`, `say`, `wait_for_chat`) are loaded first.** If not, do **not** run `mcp/server.js` from a shell; configure the harness (`~/.codex/config.toml`, `opencode.json`, `.mcp.json`) with `MCP_KEEP_BOT_RUNNING=1`, Node 20, and `MCP_VISION=0` for text-only harnesses (leave unset for vision-capable harnesses like Codex), then ask the user to reload.
 5. **Join:** Call `start_bot({ username: "Mateo", host: "127.0.0.1", port: <PORT>, auth: "offline" })`.
 6. **Run the live loop:** Greet with `say`, then immediately loop on `wait_for_chat({ agent, timeout_ms: 50000 })` until the user explicitly asks to stop.
 
@@ -29,7 +29,6 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
 - **Use 6-tier TTL memory** (`remember` / `recall_memory` / `forget_memory`) with the right tier (`permanent` for bases/rules, `day`/`hour` for tasks, `minute`/`ephemeral` for transient context).
 
 ### DON'T
-- **Never use `send_chat` to talk** — `send_chat` sends a message *to* the bot as a simulated player.
 - **Never spam `placeBlockAt`** one block at a time for structures when `save_plan` + `execute_plan` fits.
 - **Never claim you are at a saved place** when `nearest_place.at_place` is `false`.
 - **Never end your turn after greeting** or leave the bot idle when `wait_for_chat` returns `continue: true`.
