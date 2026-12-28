@@ -4452,6 +4452,63 @@ async function getFree(bot) {
     }
 }
 
+function shapeTop(block) {
+    if (!block || !block.shapes || block.shapes.length === 0) return null;
+    let top = 0;
+    for (const shape of block.shapes) top = Math.max(top, shape[4]);
+    return block.position.y + top;
+}
+
+function shapeHits(block, y0, y1) {
+    if (!block || !block.shapes || block.shapes.length === 0) return false;
+    for (const shape of block.shapes) {
+        const bottom = block.position.y + shape[1];
+        const top = block.position.y + shape[4];
+        if (top > y0 + 0.02 && bottom < y1 - 0.02) return true;
+    }
+    return false;
+}
+
+async function nudgeToWalkableNeighbor(bot) {
+    const pos = bot.entity.position;
+    const bx = Math.floor(pos.x);
+    const bz = Math.floor(pos.z);
+    let best = null;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = bx + dx;
+        const z = bz + dz;
+        let stand = null;
+        for (let y = Math.floor(pos.y) + 1; y >= Math.floor(pos.y) - 2; y--) {
+            const floor = bot.blockAt(new Vec3(x, y, z));
+            const top = shapeTop(floor);
+            if (top == null) continue;
+            if (top > pos.y + 1.1 || top < pos.y - 1.6) continue;
+            if (floor.name === 'lava') continue;
+            const feet = bot.blockAt(new Vec3(x, Math.floor(top + 0.01), z));
+            const head = bot.blockAt(new Vec3(x, Math.floor(top + 1.01), z));
+            const above = bot.blockAt(new Vec3(x, Math.floor(top + 1.8), z));
+            if (shapeHits(feet, top, top + 1.0) && (!feet || !floor || !feet.position.equals(floor.position))) continue;
+            if (shapeHits(head, top + 0.9, top + 1.8)) continue;
+            if (shapeHits(above, top + 1.5, top + 1.8)) continue;
+            stand = { x: x + 0.5, y: top, z: z + 0.5, drop: Math.abs(top - pos.y) };
+            break;
+        }
+        if (!stand) continue;
+        if (!best || stand.drop < best.drop) best = stand;
+    }
+    bot.clearControlStates();
+    if (!best) return false;
+    const from = pos.clone();
+    try {
+        await bot.lookAt(new Vec3(best.x, best.y + 1.0, best.z), true);
+        bot.setControlState('forward', true);
+        await new Promise(resolve => setTimeout(resolve, 400));
+    } finally {
+        bot.clearControlStates();
+    }
+    return bot.entity.position.distanceTo(from) > 0.15;
+}
+
 export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
@@ -4576,6 +4633,7 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
 
     // the pathfinder retries forever when the bot can't physically follow its path, so give up after a few tries in one spot
     const max_stuck_resets = 4;
+    let unstick_tried = false;
     let stuck_resets = 0;
     let stuck_pos = null;
     let stuck_error = null;
@@ -4656,7 +4714,18 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
                 // goto gives up as soon as no full path is found, but leaves the pathfinder walking the best path it has.
                 // stop it, or it goes on steering the bot while this skill has returned and the next one is running
                 bot.pathfinder.setGoal(null);
-                if (bot.interrupt_code || stuck_error) throw err;
+                if (bot.interrupt_code) throw err;
+                const stalled_here = stuck_error || err.name === 'NoPath' || (err.name === 'Timeout' && bot.entity.position.distanceTo(prof_from) < 1.5);
+                if (!unstick_tried && stalled_here) {
+                    unstick_tried = true;
+                    await nudgeToWalkableNeighbor(bot);
+                    stuck_error = null;
+                    stuck_resets = 0;
+                    last_progress = Date.now();
+                    bot.pathfinder.setMovements(final_movements);
+                    continue;
+                }
+                if (stuck_error) throw err;
                 if (bot.entity.isInWater && !swam_to_shore) {
                     // the pathfinder can't climb out of water with steep sides, so swim to the bank and try once more from there
                     swam_to_shore = true;
