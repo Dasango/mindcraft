@@ -183,3 +183,9 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - src/agent/modes.js: cowardice flee distance is 12 instead of 24.
   - src/agent/library/skills.js: avoidEnemies records where a retreat chain began and stops once the bot is 16 blocks from that point within 20 s. collectBlock, when several non-liquid candidates exist, keeps those with skyLight > 0 or light >= 7; if none are lit it keeps candidates within 6 blocks vertically; if none of those exist it keeps the original list so underground mining still works.
   - mcp/src/bridge/reflexes.ts: ground-threat flee does not run when the bot carries a sword or axe and health > 5. Flee target distance default is 10 instead of 16.
+
+
+- Repo Engineering Sprint #4 (craft inventory sync, starvation flee):
+  - src/agent/library/skills.js: craftRecipe closes any crafting window left open, then calls syncInventory after a successful craft. If it placed a crafting table and picked it back up, it syncs inventory again.
+  - mcp/src/bridge/reflexes.ts: reactToDamage does not flee from a nearby player when hunger is 0. reactToGameHurt does not flee when hunger is 0 or the hurt source is environment.
+  - src/agent/modes.js: the low-health self_preservation moveAway does not run when food is 0 and no hostile is within 16 blocks.

@@ -83,6 +83,8 @@ export function reactToDamage(bridge: any, name: any, detail: any): void {
     const botNames = new Set(bridge.agents.filter((a: any) => a.in_game).map((a: any) => a.name));
     const source = (detail?.possible_sources ?? []).find((s: any) => !botNames.has(s));
     if (!source) return;
+    const hunger = bridge.states?.[name]?.gameplay?.hunger;
+    if (hunger === 0) return;
     const now = Date.now();
     if (now - (bridge._kb_last?.[name] ?? 0) < 3000) return;
     (bridge._kb_last ??= {})[name] = now;
@@ -118,6 +120,8 @@ export function reactToGameHurt(bridge: any, name: any, gev: any): void {
         ? gev.health
         : (typeof state?.gameplay?.health === 'number' ? state.gameplay.health : null);
     const indoors = Boolean(state?.surroundings?.indoors);
+    const hunger = state?.gameplay?.hunger;
+    if (hunger === 0 || gev?.by === 'environment') return;
     const threatAbove = Boolean(
         from && pos && typeof from.y === 'number' && typeof pos.y === 'number' && from.y > pos.y + 2,
     );

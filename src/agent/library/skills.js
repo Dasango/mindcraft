@@ -275,11 +275,15 @@ export async function craftRecipe(bot, itemName, num=1) {
         }
         return false;
     }
+    if (bot.currentWindow) {
+        try { bot.closeWindow(bot.currentWindow); } catch (err) { }
+    }
     await syncInventory(bot);
     if(craftLimit.num<num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     if (placedTable) {
         await collectBlock(bot, 'crafting_table', 1);
+        await syncInventory(bot);
     }
 
     //Equip any armor the bot may have crafted.
