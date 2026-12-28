@@ -170,3 +170,8 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - `src/agent/library/skills.js`: `attackEntity` waits up to 450 ms for death drops, walks within 2 blocks of the target's last position if farther away, and then runs `pickupNearbyItems`.
   - `src/agent/library/skills.js`: `placeBlocks` sorts pending entries bottom-to-top and runs up to 4 support-aware passes prioritizing blocks with a face-adjacent solid neighbor, stopping when a pass places 0 blocks while keeping the cleared-output summary line.
   - `src/agent/library/skills.js`: `smeltItem` accounts for same-item input already in the furnace before inserting more, collects any finished `outputItem()` after `bot.interrupt_code` breaks the wait loop, and guards cleanup/close calls against interrupted-window errors.
+
+- Chest inventory sync, broader furnace fuel, and retreat cooldown:
+  - `src/agent/library/skills.js`: `putInChest` and `takeFromChest` call `syncInventory(bot)` after each chest close and again before returning, so inventory counts match what was deposited or withdrawn.
+  - `src/utils/mcdata.js`: `getSmeltingFuel` also accepts wooden slabs, sticks, crafting tables, wood, fences, doors, trapdoors, and similar wooden fuels, preferring coal and charcoal first. `getFuelSmeltOutput` returns 1.5 for logs, wood, planks, and crafting tables, 0.75 for slabs, and 0.5 for sticks.
+  - `src/agent/combat.js`: the `self_preservation` retreat does not start while health is above 5, a melee weapon is carried, and the hostile is within 5 blocks with line of sight, and a 4 s cooldown (`combat.fled_at`) stops the retreat from restarting every tick.

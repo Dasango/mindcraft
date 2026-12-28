@@ -3529,6 +3529,7 @@ export async function putInChest(bot, itemName, num=-1, chest_block=null) {
         }
         if (room < want && !problem) problem = 'full';
         await chestContainer.close();
+        await syncInventory(bot);
         if (problem) await bot.waitForTicks(4);
         if (before - held() >= to_put || !/full/i.test(problem) || others.length === 0 || bot.interrupt_code) break;
         log(bot, `The chest at ${chest.position} is full after ${before - held()} of ${to_put} ${itemName}, trying the next chest.`);
@@ -3536,6 +3537,7 @@ export async function putInChest(bot, itemName, num=-1, chest_block=null) {
         chestContainer = await openChest(bot, chest);
         if (!chestContainer) break;
     }
+    await syncInventory(bot);
     const put = before - held();
     if (put < to_put) {
         log(bot, `Put ${put} of ${to_put} ${itemName} in the chest at ${chest.position}${/full/i.test(problem) ? ': the chest is full' : problem ? `: ${problem}` : ''}. You still have ${held()}.`);
@@ -3595,6 +3597,7 @@ export async function takeFromChest(bot, itemName, num=-1, chest_block=null) {
             problem = String(err.message ?? err);
         }
         await chestContainer.close();
+        await syncInventory(bot);
         // (y2d) what counts is what arrived: a withdraw that fails half way has still moved some
         if (problem) { await bot.waitForTicks(4); taken_here = Math.max(0, heldCount() - held_before); }
         totalTaken += taken_here;
@@ -3607,6 +3610,7 @@ export async function takeFromChest(bot, itemName, num=-1, chest_block=null) {
         // all of it was asked for: the first chest that has any is the one. A number is made up from the next ones
         if (num === -1 ? taken_here > 0 : totalTaken >= num) break;
     }
+    await syncInventory(bot);
     if (inventory_full) return totalTaken > 0;
     if (totalTaken === 0 && looked_in > 0 && !bot.interrupt_code)
         log(bot, looked_in > 1 ? `Could not find any ${itemName} in the ${looked_in} chests looked in.` : `Could not find any ${itemName} in the chest.`);

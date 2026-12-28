@@ -332,13 +332,14 @@ export function isSmeltable(itemName) {
 }
 
 export function getSmeltingFuel(bot) {
-    let fuel = bot.inventory.items().find(i => i.name === 'coal' || i.name === 'charcoal' || i.name === 'blaze_rod')
-    if (fuel)
-        return fuel;
-    fuel = bot.inventory.items().find(i => i.name.includes('log') || i.name.includes('planks'))
-    if (fuel)
-        return fuel;
-    return bot.inventory.items().find(i => i.name === 'coal_block' || i.name === 'lava_bucket');
+    const items = bot.inventory.items();
+    const pick = (test) => items.find(i => test(i.name));
+    return pick(n => n === 'coal' || n === 'charcoal')
+        ?? pick(n => n === 'blaze_rod' || n === 'coal_block' || n === 'lava_bucket')
+        ?? pick(n => n.endsWith('_planks') || n.endsWith('_log') || n.endsWith('_wood') || n === 'bamboo_block' || n === 'bamboo_planks')
+        ?? pick(n => n.endsWith('_slab') && !n.includes('stone') && !n.includes('brick') && !n.includes('deepslate') && !n.includes('blackstone') && !n.includes('quartz') && !n.includes('sandstone') && !n.includes('prismarine') && !n.includes('purpur') && !n.includes('copper') && !n.includes('tuff') && !n.includes('mud'))
+        ?? pick(n => n === 'stick' || n === 'crafting_table' || n === 'scaffolding' || n === 'ladder' || n.endsWith('_fence') || n.endsWith('_fence_gate') || n.endsWith('_door') || n.endsWith('_trapdoor') || n.endsWith('_sign') || n.endsWith('_boat') || n === 'bowl' || n.endsWith('_pressure_plate') && !n.includes('stone') || n.endsWith('_button') && !n.includes('stone'))
+        ?? null;
 }
 
 export function getFuelSmeltOutput(fuelName) {
@@ -346,13 +347,17 @@ export function getFuelSmeltOutput(fuelName) {
         return 8;
     if (fuelName === 'blaze_rod')
         return 12;
-    if (fuelName.includes('log') || fuelName.includes('planks'))
-        return 1.5
+    if (fuelName.endsWith('_log') || fuelName.endsWith('_wood') || fuelName.endsWith('_planks') || fuelName === 'bamboo_block' || fuelName === 'crafting_table')
+        return 1.5;
+    if (fuelName.endsWith('_slab'))
+        return 0.75;
+    if (fuelName === 'stick')
+        return 0.5;
     if (fuelName === 'coal_block')
         return 80;
     if (fuelName === 'lava_bucket')
         return 100;
-    return 0;
+    return 1.5;
 }
 
 export function getItemSmeltingIngredient(itemName) {
