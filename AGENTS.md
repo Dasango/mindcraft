@@ -189,3 +189,8 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - src/agent/library/skills.js: craftRecipe closes any crafting window left open, then calls syncInventory after a successful craft. If it placed a crafting table and picked it back up, it syncs inventory again.
   - mcp/src/bridge/reflexes.ts: reactToDamage does not flee from a nearby player when hunger is 0. reactToGameHurt does not flee when hunger is 0 or the hurt source is environment.
   - src/agent/modes.js: the low-health self_preservation moveAway does not run when food is 0 and no hostile is within 16 blocks.
+
+
+- Repo Engineering Sprint #5 (retreat chain cap, wall trapdoor placement):
+  - src/agent/library/skills.js: avoidEnemies stops a retreat chain at 16 blocks from its origin only when the nearest enemy is more than 8 blocks away. If that enemy is still within 8 blocks, the retreat continues.
+  - src/agent/library/skills.js: placeBlock prefers a neighboring support that has no open property, so a block is not clicked onto a door, trapdoor, or fence gate, which toggles instead of placing. If the only support has an open property, it places against that support while sneaking. Sprint 29 broke oak_planks at (153, 74, -27) and then failed to place oak_trapdoor there and at (153, 74, -23), while the lower shutters at y=73 were already oak_trapdoor. The default bottom support was that lower trapdoor, so the click toggled it and the upper cell stayed air.

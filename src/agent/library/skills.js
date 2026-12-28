@@ -3164,14 +3164,28 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     }
     dirs.push(...Object.values(dir_map).filter(d => !dirs.includes(d)));
 
+    let interactableOff = null;
+    let interactableFace = null;
     for (let d of dirs) {
         const block = bot.blockAt(target_dest.plus(d));
         // not against a vine: a click on a cave vine picks its berries, and none of them holds a block up
         if (!empty_blocks.includes(block.name) && !block.name.includes('vine')) {
+            const props = typeof block.getProperties === 'function' ? block.getProperties() : null;
+            if (props && Object.prototype.hasOwnProperty.call(props, 'open')) {
+                if (!interactableOff) {
+                    interactableOff = block;
+                    interactableFace = new Vec3(-d.x, -d.y, -d.z);
+                }
+                continue;
+            }
             buildOffBlock = block;
             faceVec = new Vec3(-d.x, -d.y, -d.z); // invert
             break;
         }
+    }
+    if (!buildOffBlock && interactableOff) {
+        buildOffBlock = interactableOff;
+        faceVec = interactableFace;
     }
     if (!buildOffBlock) {
         log(bot, `Cannot place ${blockType} at ${targetBlock.position}: nothing to place on.`);
@@ -3316,6 +3330,9 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         else {
             await bot.equip(block_item, 'hand');
             const before_name = bot.blockAt(target_dest)?.name;
+            const supportProps = typeof buildOffBlock.getProperties === 'function' ? buildOffBlock.getProperties() : null;
+            const sneakPlace = !!(supportProps && Object.prototype.hasOwnProperty.call(supportProps, 'open'));
+            if (sneakPlace) bot.setControlState('sneak', true);
             if (want_facing) {
                 const yaw = { north: 0, south: Math.PI, east: -Math.PI / 2, west: Math.PI / 2 }[want_facing];
                 await bot.look(yaw, 0, true);
@@ -3326,6 +3343,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
                 await bot.lookAt(buildOffBlock.position.offset(0.5, 0.5, 0.5));
                 await bot.placeBlock(buildOffBlock, faceVec);
             }
+            if (sneakPlace) bot.setControlState('sneak', false);
             await new Promise(resolve => setTimeout(resolve, 200));
             const after = bot.blockAt(target_dest);
             const after_name = after?.name ?? 'air';
@@ -3338,6 +3356,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         }
     } catch (err) {
         // a refusal can mean the item in hand is not really there, so check with the server before the next try
+        bot.setControlState('sneak', false);
         await syncInventory(bot);
         const left = bot.inventory.findInventoryItem(item_name) ? '' : ` You have no ${item_name} left.`;
         log(bot, `Failed to place ${blockType} at ${target_dest}: ${err.message}.${left}`);
@@ -6276,7 +6295,7 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
         while (enemy) {
             const now = Date.now();
             if (bot.interrupt_code) break;
-            if (bot.flee_chain && bot.entity.position.distanceTo(bot.flee_chain.pos) >= 16) {
+            if (bot.flee_chain && bot.entity.position.distanceTo(bot.flee_chain.pos) >= 16 && bot.entity.position.distanceTo(enemy.position) > 8) {
                 stop();
                 lowerShield();
                 log(bot, 'Stopped fleeing, ' + Math.round(bot.entity.position.distanceTo(bot.flee_chain.pos)) + ' from where the retreat began.');
