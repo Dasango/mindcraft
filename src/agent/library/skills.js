@@ -478,6 +478,7 @@ export async function placeBlocks(bot, blocks, replace = false) {
             }
         }
     }
+    bot.output = '';
     const parts = [`placeBlocks: placed=${placed} skipped=${skipped} failed=${failed} total=${list.length}`];
     if (bot.interrupt_code) parts.push('interrupted=true');
     if (errors.length > 0) parts.push('errors=' + errors.join('; '));
@@ -531,6 +532,7 @@ export async function breakBlocks(bot, blocks) {
             }
         }
     }
+    bot.output = '';
     const parts = [`breakBlocks: broken=${broken} skipped=${skipped} failed=${failed} total=${list.length}`];
     if (bot.interrupt_code) parts.push('interrupted=true');
     if (errors.length > 0) parts.push('errors=' + errors.join('; '));

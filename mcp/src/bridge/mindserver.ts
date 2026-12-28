@@ -1023,9 +1023,9 @@ export class MindServerBridge {
             timeout_ms === undefined ? {} : { timeout_ms },
         );
         const text = String(res.result ?? '');
-        const placed = Number(/placed=(d+)/.exec(text)?.[1] ?? 0);
-        const skipped = Number(/skipped=(d+)/.exec(text)?.[1] ?? 0);
-        const failed = Number(/failed=(d+)/.exec(text)?.[1] ?? 0);
+        const placed = Number(/placed=(\d+)/.exec(text)?.[1] ?? 0);
+        const skipped = Number(/skipped=(\d+)/.exec(text)?.[1] ?? 0);
+        const failed = Number(/failed=(\d+)/.exec(text)?.[1] ?? 0);
         const interrupted = /interrupted=true/.test(text);
         const ok = !res.error && (placed > 0 || (failed === 0 && skipped > 0));
         return { ok, placed, skipped, failed, total: blocks.length, interrupted, output: res.result ?? null, error: res.error ?? null };
@@ -1041,9 +1041,9 @@ export class MindServerBridge {
             timeout_ms === undefined ? {} : { timeout_ms },
         );
         const text = String(res.result ?? '');
-        const broken = Number(/broken=(d+)/.exec(text)?.[1] ?? 0);
-        const skipped = Number(/skipped=(d+)/.exec(text)?.[1] ?? 0);
-        const failed = Number(/failed=(d+)/.exec(text)?.[1] ?? 0);
+        const broken = Number(/broken=(\d+)/.exec(text)?.[1] ?? 0);
+        const skipped = Number(/skipped=(\d+)/.exec(text)?.[1] ?? 0);
+        const failed = Number(/failed=(\d+)/.exec(text)?.[1] ?? 0);
         const interrupted = /interrupted=true/.test(text);
         const ok = !res.error && (broken > 0 || (failed === 0 && skipped > 0));
         return { ok, broken, skipped, failed, total: blocks.length, interrupted, output: res.result ?? null, error: res.error ?? null };

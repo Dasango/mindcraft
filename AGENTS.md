@@ -158,3 +158,9 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
 - Batch building & screenshot aim upgrade (look_at aiming, placeBlocks, breakBlocks):
   - `src/agent/mindserver_proxy.js`, `src/agent/vision/vision_interpreter.js`, `src/agent/vision/camera.js`: `capture-view` computes exact eye-to-target `yaw`/`pitch` from `(pos.x, pos.y + (bot.entity.eyeHeight ?? 1.62), pos.z)`, calls `bot.look(aim.yaw, aim.pitch, true)`, and passes `aim` through `getViewFrame` into `camera.render` so `prismarine-viewer` applies those exact angles at capture time.
   - `src/agent/library/skills.js`, `src/agent/commands/actions.js`: added `placeBlocks(bot, blocks, replace)` and `breakBlocks(bot, blocks)` skills plus `!placeBlocks` and `!breakBlocks` action commands to execute multi-block placement and demolition in one continuous Mineflayer loop with skip/interrupt tracking.
+
+
+- Cowardice line-of-sight guard and batch summary parsing:
+  - `src/agent/modes.js`: `cowardice` picks a hostile mob only if it is within 4 blocks or `skills.hasLineOfSight` is true, and ignores mobs farther than 12 blocks while an action is executing. This replaces the old check that required line of sight only when the vertical gap was >= 4.
+  - `src/agent/library/skills.js`: `placeBlocks` and `breakBlocks` clear `bot.output` right before logging their final summary line, so per-block chatter cannot push the summary out. The summary still lists at most 5 failure entries.
+  - `mcp/src/bridge/mindserver.ts`: `placeBlocks` and `breakBlocks` parsed counts with `(d+)` instead of `(\d+)`, so every count came back 0 and `ok` was false. The patterns now match digits.
