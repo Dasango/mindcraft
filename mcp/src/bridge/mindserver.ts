@@ -1602,6 +1602,13 @@ export class MindServerBridge {
             return { error: e.message };
         }
     }
+    _markStopped(name: any = null) {
+        this.agents = (this.agents ?? []).map((a: any) => (!name || a.name === name) ? { ...a, in_game: false, status: 'offline' } : a);
+        for (const n of Object.keys(this.states ?? {})) {
+            if (!name || n === name)
+                delete this.states[n];
+        }
+    }
     async stopAgent(agent_name: any) {
         const name = agent_name ?? this.defaultAgentName();
         if (!name)
@@ -1609,6 +1616,7 @@ export class MindServerBridge {
         if (!(await this._ensureConnected(3000)))
             return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         this.socket.emit('stop-agent', name);
+        this._markStopped(name);
         try {
             this.store?.addEvent(name, 'stopped', {});
         }
@@ -1870,12 +1878,14 @@ export class MindServerBridge {
                 this.child = null;
             this.socket?.disconnect?.();
             this.socket = null;
+            this._markStopped();
             return { status: 'stopped', mode: 'spawned', note: 'The bot process started by this MCP server was stopped.' };
         }
         if (this.socket?.connected) {
             const name = this.defaultAgentName();
             if (name)
                 this.socket.emit('stop-agent', name);
+            this._markStopped(name);
             return { status: 'stopped', mode: 'agent-only', agent: name, note: 'The agent was stopped. Its MindServer (started outside this MCP server) is still running.' };
         }
         return { status: 'not-running', note: 'No bot was started by this MCP server and no MindServer is reachable.' };

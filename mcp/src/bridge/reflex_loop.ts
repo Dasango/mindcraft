@@ -42,12 +42,16 @@ export const FLUID_NAMES = new Set(['water', 'flowing_water', 'bubble_column', '
 export const PASSIVE_TOOLS = new Set([
     'wait_for_chat', 'get_state', 'bot_status', 'list_agents', 'get_history', 'get_bot_memory', 'inbox', 'bot_events',
     'job_status', 'list_jobs', 'get_vision', 'brain_status', 'list_plans', 'load_skill',
+    'take_screenshot', 'inspect_shelter', 'verify_structure', 'recall_memory',
+    'blockAt', 'scanBlocks', 'inventory', 'stats', 'nearbyBlocks', 'describeBlocks', 'entities',
+    'craftable', 'getCraftingPlan', 'locate', 'viewChest', 'modes', 'getInventory', 'getPosition',
 ]);
 
 const STOP_TOOLS = new Set(['stop_agent', 'stop_wander', 'stop_bot']);
 
-export function isPassiveTool(name: string): boolean {
-    return PASSIVE_TOOLS.has(name);
+export function isPassiveTool(name: string, args: any = {}): boolean {
+    if (PASSIVE_TOOLS.has(name)) return true;
+    return name === 'run_command' && typeof args?.name === 'string' && PASSIVE_TOOLS.has(args.name);
 }
 
 export function resolveReflexConfig(env: EnvLike = {}, brainEnabled = true) {
@@ -168,7 +172,7 @@ export class IdleReflexLoop {
     }
 
     onToolStart(name: string, args: any = {}) {
-        if (!this.enabled || this.stopped || isPassiveTool(name)) return;
+        if (!this.enabled || this.stopped || isPassiveTool(name, args)) return;
         const actionName = name === 'run_command' && typeof args?.name === 'string' ? args.name : name;
         for (const n of this.names(args)) {
             const b = this.bot(n);
@@ -189,7 +193,7 @@ export class IdleReflexLoop {
 
     onToolEnd(name: string, args: any = {}, outcome?: { ok?: boolean; error?: string | null }) {
         if (!this.enabled || this.stopped) return;
-        const passive = isPassiveTool(name);
+        const passive = isPassiveTool(name, args);
         const actionName = name === 'run_command' && typeof args?.name === 'string' ? args.name : name;
         for (const n of this.names(args)) {
             const b = this.bot(n);

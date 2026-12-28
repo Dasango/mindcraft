@@ -3060,11 +3060,13 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
             return false;
         }
         const toEye = eye_now.minus(face_point);
-        if (faceVec.x * toEye.x + faceVec.y * toEye.y + faceVec.z * toEye.z < -0.05) {
+        const facing = faceVec.x * toEye.x + faceVec.y * toEye.y + faceVec.z * toEye.z;
+        const eyeBelowSupport = eye_now.y < buildOffBlock.position.y - 0.05;
+        if (facing < -0.05 && !(faceVec.y > 0 && !eyeBelowSupport)) {
             log(bot, `Cannot place ${blockType} at ${targetBlock.position}: target face is occluded behind ${buildOffBlock.name} at ${buildOffBlock.position}.`);
             return false;
         }
-        const checkRay = (endPt, allowSupport) => {
+        const checkRay = (endPt) => {
             const dist = eye_now.distanceTo(endPt);
             const steps = Math.max(10, Math.ceil(dist / 0.18));
             for (let i = 1; i < steps; i++) {
@@ -3075,20 +3077,31 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
                     Math.floor(eye_now.z + (endPt.z - eye_now.z) * t),
                 );
                 if (sp.equals(target_dest)) continue;
-                if (allowSupport && buildOffBlock && sp.equals(buildOffBlock.position)) continue;
+                if (buildOffBlock && sp.equals(buildOffBlock.position)) continue;
                 const mid = bot.blockAt(sp);
                 if (mid && mid.boundingBox === 'block') return mid;
             }
             return null;
         };
-        const faceHit = checkRay(face_point, false);
-        if (faceHit) {
-            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${faceHit.name} at ${faceHit.position}.`);
-            return false;
+        const faceSamples = [face_point];
+        for (const axis of ['x', 'y', 'z']) {
+            if (faceVec[axis] !== 0) continue;
+            for (const d of [-0.4, 0.4]) {
+                faceSamples.push(face_point.offset(axis === 'x' ? d : 0, axis === 'y' ? d : 0, axis === 'z' ? d : 0));
+            }
         }
-        const centerHit = checkRay(dst_center, target_dest.y < Math.floor(eye_now.y) + 2);
-        if (centerHit) {
-            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${centerHit.name} at ${centerHit.position}.`);
+        let blockedBy = null;
+        let faceVisible = false;
+        for (const sample of faceSamples) {
+            const hit = checkRay(sample);
+            if (!hit) {
+                faceVisible = true;
+                break;
+            }
+            if (!blockedBy) blockedBy = hit;
+        }
+        if (!faceVisible) {
+            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${blockedBy.name} at ${blockedBy.position}.`);
             return false;
         }
     }

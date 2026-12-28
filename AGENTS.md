@@ -126,3 +126,9 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - Hardened `goToGoal`, `goToPosition`, and `travelInHops` when `no_dig: true`: enables `canOpenDoors`, `allowParkour`, `allowSprinting`, accepts partial non-destructive paths over long distances, and propagates `no_dig` into `travelInHops` (leaving `door_closing` untouched).
 - `src/agent/connection_handler.js`:
   - Added recursive `extractReasonText` in `parseKickReason` so Minecraft 1.20.3+ NBT disconnect objects serialize cleanly instead of `[LoginGuard] Disconnected: [object Object]`.
+
+
+- Follow-up live-test fixes:
+  - `src/agent/library/skills.js`: `placeBlock` (`dontCheat`) LOS never counts the supporting `buildOffBlock` as an occluder, accepts the placement when the clicked face center or any inset face corner is visible, and allows clicking the top face of a support from beside it (eyes below the top plane but not below the support). Unrelated walls still block.
+  - `src/agent/library/world.js`, `src/agent/commands/queries.js`: `scanBlocks` map limit raised from 2048 to 8192 blocks; the single shared legend across all Y layers is unchanged.
+  - `src/agent/mindserver_proxy.js`: `capture-view` waits 2 ticks after turning to `look_at` or `yaw`/`pitch` before rendering the frame.

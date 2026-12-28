@@ -349,7 +349,16 @@ export async function executeGoapPlan(
                 stAfter = await bridge.getState(agent, 2500).catch(() => null);
                 if (stAfter?.inventory?.counts) {
                     currentCounts = { ...stAfter.inventory.counts };
-                    const afterCount = currentCounts[step.item] ?? 0;
+                    let afterCount = currentCounts[step.item] ?? 0;
+                    const settleUntil = Date.now() + 1500;
+                    while (!failReason && afterCount <= beforeCount && Date.now() < settleUntil) {
+                        await new Promise((resolve) => setTimeout(resolve, 250));
+                        stAfter = await bridge.getState(agent, 2500).catch(() => null);
+                        if (stAfter?.inventory?.counts) {
+                            currentCounts = { ...stAfter.inventory.counts };
+                            afterCount = currentCounts[step.item] ?? 0;
+                        }
+                    }
                     if (!failReason && afterCount <= beforeCount) {
                         failReason = 'Inventory did not increase for ' + step.item + ' (stayed at ' + afterCount + ')';
                     }
@@ -368,8 +377,14 @@ export async function executeGoapPlan(
         }
     }
 
-    const finalState = await bridge.getState(agent, 2500).catch(() => null);
-    const finalCount = finalState?.inventory?.counts?.[goal.item] ?? currentCounts[goal.item] ?? 0;
+    let finalState = await bridge.getState(agent, 2500).catch(() => null);
+    let finalCount = finalState?.inventory?.counts?.[goal.item] ?? currentCounts[goal.item] ?? 0;
+    const finalUntil = Date.now() + 1500;
+    while (!plan.already_satisfied && finalCount < goal.count && finalCount < (currentCounts[goal.item] ?? 0) && Date.now() < finalUntil) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        finalState = await bridge.getState(agent, 2500).catch(() => null);
+        if (typeof finalState?.inventory?.counts?.[goal.item] === 'number') finalCount = finalState.inventory.counts[goal.item];
+    }
     const goalOk = plan.already_satisfied || finalCount >= goal.count;
     return {
         ok: goalOk,

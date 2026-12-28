@@ -134,8 +134,10 @@ class MindServerProxy {
                 if (Array.isArray(opts?.look_at) && opts.look_at.length >= 3 && bot.entity?.position) {
                     const p = bot.entity.position.clone().set(Number(opts.look_at[0]), Number(opts.look_at[1]), Number(opts.look_at[2]));
                     await bot.lookAt(p, true);
+                    await bot.waitForTicks(2);
                 } else if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
                     await bot.look(opts.yaw, opts.pitch, true);
+                    await bot.waitForTicks(2);
                 }
                 const quality = typeof opts?.quality === 'number' ? opts.quality : 0.65;
                 let view = await vision.getViewFrame(quality);

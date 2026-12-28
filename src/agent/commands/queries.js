@@ -193,7 +193,7 @@ export const queryList = [
     },
     {
         name: "!scanBlocks",
-        description: "List the blocks inside a box between two corners. Boxes of up to 2048 blocks also get a top-down map of every layer. Blocks only, no entities.",
+        description: "List the blocks inside a box between two corners. Boxes of up to 8192 blocks also get a top-down map of every layer. Blocks only, no entities.",
         params: {
             'x1': { type: 'int', description: 'x coordinate of the first corner' },
             'y1': { type: 'int', description: 'y coordinate of the first corner' },
