@@ -144,3 +144,10 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - `src/agent/action_manager.js`: `ActionManager.stop()` immediately clears pathfinder goal, stops pathfinder, and stops digging; `_executeAction` preserves `rawOutput` on interrupt and exposes `lastActionStatus`.
   - `src/agent/commands/actions.js`: `runAsAction` captures skill return values into `agent.actions.lastActionStatus`; `!collectBlocks`, `!placeBlockAt`, and `!goToSurface` return their skill boolean.
   - `src/agent/mindserver_proxy.js`: `run-command` returns an explicit `error` (plus `interrupted`/`timedout` flags) when an action fails, is interrupted, or returns null instead of reporting `error: null`.
+
+- Sprint 3 root-cause fixes (successful actions reported as interrupted, pathfinder diving into ponds):
+  - `src/agent/commands/actions.js`: `runAsAction` records `succeeded` when the action returned `true`; a succeeded action is reported as success (`interrupted: false`) and its output is returned even if `interrupt_code` was set at the end. `!craftRecipe`, `!smeltItem`, `!clearFurnace`, `!consume`, `!equip`, `!moveAway`, `!placeHere`, `!fillBlocks`, `!goToBed`, `!stay`, `!digDown`, `!viewChest`, and the entity/coordinate branches of `!follow` and `!useOn` return their skill boolean.
+  - `src/agent/action_manager.js`: `_executeAction` resets `bot.interrupt_code = false` right before the new action function runs, so a stale interrupt cannot leak into it.
+  - `src/agent/mindserver_proxy.js`: `run-command` does not report `Action interrupted` or `Action failed` when `lastActionStatus.succeeded` is true.
+  - `src/agent/library/skills.js`: `goToGoal` sets `liquidCost = 50` on its non-destructive, destructive, intact, and traceless `Movements` whenever the goal is not in water, so land routes go around ponds.
+  - `src/agent/modes.js`: the `self_preservation` drowning branch ("I am running out of air!") also requires `air != null && air <= 10`, and still requires the head to be in water.

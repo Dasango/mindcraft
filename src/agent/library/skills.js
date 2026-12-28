@@ -4311,6 +4311,19 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     traceless.neverTrample = true;
     traceless.scafoldingBlocks = [];
     traceless.allow1by1towers = false;
+    const goal_spots = [];
+    const collectGoalSpots = (g) => {
+        if (!g) return;
+        if (Array.isArray(g.goals)) g.goals.forEach(collectGoalSpots);
+        if (g.goal && g.constructor?.name !== 'GoalInvert') collectGoalSpots(g.goal);
+        const at = g.entity?.position ?? g.pos ?? g;
+        if (typeof at.x === 'number' && typeof at.y === 'number' && typeof at.z === 'number') goal_spots.push(at);
+    };
+    collectGoalSpots(goal);
+    const target_underwater = goal_spots.some(at => isWaterBlock(bot.blockAt(new Vec3(Math.floor(at.x), Math.floor(at.y), Math.floor(at.z)))));
+    if (!target_underwater) {
+        for (const movements of [nonDestructiveMovements, destructiveMovements, intactMovements, traceless]) movements.liquidCost = 50;
+    }
     const intact_ms = no_dig ? pathfind_timeout * 2 : pathfind_timeout / 2;
     const intact = bot.entity.isInWater
         ? (no_dig ? await searchPath(bot, intactMovements, goal, Math.min(intact_ms, 500)) : null)

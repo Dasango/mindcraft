@@ -76,7 +76,7 @@ const modes_list = [
             else if (above_wet && air !== undefined && air >= 5 && bot.targetDigBlock && bot._digEndTime && bot._digEndTime - Date.now() <= 2000) {
                 // a dig within 2s of finishing: let it finish before pulling out to breathe, as long as air >= 5
             }
-            else if (above_wet && air !== undefined && (air < low || (idle && head_wet && air < 14))) {
+            else if (above_wet && air != null && air <= 10 && (air < low || (idle && head_wet && air < 14))) {
                 // whatever the current action is doing under water, it is about to drown the bot.
                 // with no action running there is nothing to lose by going sooner: floating up has not got the head
                 // out in five seconds, so there is a roof over it and the air has to be looked for

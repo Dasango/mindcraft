@@ -109,7 +109,7 @@ class MindServerProxy {
                     return;
                 }
                 const status = this.agent?.actions?.lastActionStatus;
-                if (status && !status.success) {
+                if (status && !status.success && status.succeeded !== true) {
                     const detail = String(status.output || result || '').trim();
                     const reason = status.timedout ? 'Action timed out' : status.interrupted ? 'Action interrupted' : 'Action failed';
                     callback({
@@ -120,7 +120,7 @@ class MindServerProxy {
                     });
                     return;
                 }
-                if (result == null && built.commandName && isAction(built.commandName)) {
+                if (result == null && built.commandName && isAction(built.commandName) && status?.succeeded !== true) {
                     callback({ result: null, error: 'Action interrupted' });
                     return;
                 }

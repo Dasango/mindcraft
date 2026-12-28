@@ -179,6 +179,7 @@ export class ActionManager {
             this.executing = true;
             this.currentActionLabel = actionLabel;
             this.currentActionFn = actionFn;
+            if (this.agent.bot) this.agent.bot.interrupt_code = false;
 
             // timeout in minutes
             if (timeout > 0) {
