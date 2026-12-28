@@ -273,6 +273,12 @@ export class ActionProgressWatchdog {
             return { kind: 'none' };
         }
 
+        const windowType = state?.action?.openWindow;
+        if (typeof windowType === 'string' && windowType.includes('furnace')) {
+            s.lastProgressAt = now;
+            s.recoveryAttempted = false;
+        }
+
         const moved = posDistance(s.lastPos, pos) >= this.minMoveDelta;
         const invChanged = invSig !== s.lastInvSig;
         const blocksChanged = blockChangeCount !== s.lastBlockCount;

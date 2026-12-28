@@ -193,7 +193,8 @@ export function getFullState(agent) {
             current: activity.current,
             kind: activity.kind,
             thinking,
-            isIdle: agent.isIdle()
+            isIdle: agent.isIdle(),
+            openWindow: bot.currentWindow ? String(bot.currentWindow.type ?? '') : null
         },
         surroundings: {
             below,

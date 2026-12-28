@@ -275,6 +275,8 @@ export class MindServerBridge {
             name = (await this.listAgents()).find((a: any) => a.in_game)?.name ?? null;
         if (!name)
             return { error: 'No agent is registered with the MindServer. Call start_bot first.' };
+        const fresh = await this._emitAck('get-agent-state', Math.min(wait_ms, 2500), name);
+        if (fresh && !fresh.error && fresh.gameplay) this.states[name] = fresh;
         const deadline = Date.now() + wait_ms;
         while (Date.now() < deadline) {
             const state = this.states[name];

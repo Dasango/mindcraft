@@ -15,6 +15,14 @@ export function log(bot, message) {
     bot.output += message + '\n';
 }
 
+async function waitForInventoryCount(bot, itemName, minimum, timeoutMs = 1500) {
+    const start = Date.now();
+    while ((world.getInventoryCounts(bot)[itemName] || 0) < minimum && Date.now() - start < timeoutMs) {
+        if (bot.interrupt_code) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+}
+
 async function syncInventory(bot) {
     /**
      * Ask the server for the bot's real inventory. The bot's own copy can drift, most often after crafting,
@@ -250,6 +258,7 @@ export async function craftRecipe(bot, itemName, num=1) {
     }
 
     const recipe = recipes[0];
+    const craftedBefore = world.getInventoryCounts(bot)[itemName] || 0;
     console.log('crafting...');
     //Check that the agent has sufficient items to use the recipe `num` times.
     const inventory = world.getInventoryCounts(bot); //Items in the agents inventory
@@ -279,6 +288,9 @@ export async function craftRecipe(bot, itemName, num=1) {
         try { bot.closeWindow(bot.currentWindow); } catch (err) { }
     }
     await syncInventory(bot);
+    const craftedEach = recipe.result && recipe.result.count ? recipe.result.count : 1;
+    const craftedTimes = Math.min(craftLimit.num, num);
+    if (craftedTimes > 0) await waitForInventoryCount(bot, itemName, craftedBefore + craftedTimes * craftedEach);
     if(craftLimit.num<num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     if (placedTable) {
@@ -2590,6 +2602,16 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 if (near.length > 0) blocks = near;
             }
         }
+        const logLike = blocktypes.some(name => name.endsWith('_log') || name.endsWith('_stem') || name.endsWith('_wood') || name.endsWith('_hyphae'));
+        if (logLike && blocks.length > 1) {
+            const feetY = bot.entity.position.y;
+            const last = bot._lastCollectedLog;
+            const reachable = (block) => block.position.y - feetY <= 3 && feetY - block.position.y <= 4 ? 0 : 1;
+            const sameTree = (block) => last && Math.abs(block.position.x - last.x) <= 1 && Math.abs(block.position.z - last.z) <= 1 ? 0 : 1;
+            blocks = blocks.map(block => ({ block, reachable: reachable(block), same: sameTree(block), distance: distance(block) }))
+                .sort((a, b) => a.reachable - b.reachable || a.same - b.same || a.distance - b.distance)
+                .map(entry => entry.block);
+        }
 
         if (blocks.length === 0 && failed_before.size > 0) {
             // nothing is left but what failed before: try them once more before giving up. not the ones
@@ -2809,6 +2831,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             else {
                 await bot.collectBlock.collect(block, liesSafe(block) ? { leaveDrops: pending } : {});
                 success = true;
+                if (logLike && bot.blockAt(block.position)?.name !== block.name) bot._lastCollectedLog = block.position.clone();
             }
             clearInterval(stall_watch);
             cmark('collect');
