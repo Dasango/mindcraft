@@ -151,3 +151,6 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - `src/agent/mindserver_proxy.js`: `run-command` does not report `Action interrupted` or `Action failed` when `lastActionStatus.succeeded` is true.
   - `src/agent/library/skills.js`: `goToGoal` sets `liquidCost = 50` on its non-destructive, destructive, intact, and traceless `Movements` whenever the goal is not in water, so land routes go around ponds.
   - `src/agent/modes.js`: the `self_preservation` drowning branch ("I am running out of air!") also requires `air != null && air <= 10`, and still requires the head to be in water.
+
+- Sprint 4 root-cause fix (drowning mode cancelling the escape):
+  - `src/agent/modes.js`: the `self_preservation` drowning branch ("I'm running out of air!") no longer interrupts a running `action:goToSurface`; it holds `jump` so the bot keeps swimming up while `goToSurface` brings it out of the water.

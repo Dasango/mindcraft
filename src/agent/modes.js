@@ -72,9 +72,13 @@ const modes_list = [
             if (above_wet && air !== undefined && air < low && bot.surfacing && Date.now() - bot.surfacing < 6000) {
                 // the action is swimming to air itself. cutting in would only end it, and whoever gave the command
                 // gives it again, which ends this mode's swim in turn: the two took turns and the bot drowned
+                bot.setControlState('jump', true);
             }
             else if (above_wet && air !== undefined && air >= 5 && bot.targetDigBlock && bot._digEndTime && bot._digEndTime - Date.now() <= 2000) {
                 // a dig within 2s of finishing: let it finish before pulling out to breathe, as long as air >= 5
+            }
+            else if (above_wet && air != null && air <= 10 && (air < low || (idle && head_wet && air < 14)) && agent.actions.executing && (agent.actions.currentActionLabel || '').includes('goToSurface')) {
+                bot.setControlState('jump', true);
             }
             else if (above_wet && air != null && air <= 10 && (air < low || (idle && head_wet && air < 14))) {
                 // whatever the current action is doing under water, it is about to drown the bot.
