@@ -473,14 +473,66 @@ export async function placeBlocks(bot, blocks, replace = false) {
         const wantFacing = ['north', 'south', 'east', 'west'].includes(rawFacing) ? rawFacing : stateFacing;
         pending.push({ x, y, z, blockName, baseName, wantFacing });
     }
+    const tempScaffolds = [];
+    const fallingSet = new Set(['sand', 'red_sand', 'gravel', 'anvil', 'chipped_anvil', 'damaged_anvil']);
+    const isScaffoldName = (name) => {
+        if (!name || fallingSet.has(name) || name.endsWith('_concrete_powder')) return false;
+        if (/chest|furnace|crafting_table|barrel|shulker|_door|_trapdoor|_gate|_bed|hopper|dispenser|dropper|spawner|tnt/.test(name)) return false;
+        const def = bot.registry.blocksByName[name];
+        return Boolean(def && def.boundingBox === 'block' && def.diggable !== false);
+    };
+    const pickScaffoldItem = () => {
+        const counts = world.getInventoryCounts(bot);
+        const needed = new Map();
+        for (const p of pending) needed.set(p.baseName, (needed.get(p.baseName) || 0) + 1);
+        const candidates = Object.keys(counts).filter((n) => counts[n] > 0 && isScaffoldName(n));
+        if (candidates.length === 0) return null;
+        const preferred = ['dirt', 'cobblestone', 'netherrack', 'stone', 'oak_planks'];
+        const rank = (n) => {
+            const surplus = counts[n] > (needed.get(n) || 0) ? 0 : 1;
+            const prefIdx = preferred.indexOf(n);
+            return surplus * 100 + (prefIdx >= 0 ? prefIdx : 50);
+        };
+        candidates.sort((a, b) => rank(a) - rank(b));
+        return candidates[0];
+    };
+    const findScaffoldPlan = () => {
+        const targetKeys = new Set(pending.map((p) => `${p.x},${p.y},${p.z}`));
+        for (const item of pending) {
+            for (const [dx, dy, dz] of neighborOffsets) {
+                const sx = item.x + dx;
+                const sy = item.y + dy;
+                const sz = item.z + dz;
+                if (targetKeys.has(`${sx},${sy},${sz}`)) continue;
+                const sb = bot.blockAt(Vec3(sx, sy, sz));
+                if (sb && !emptyNames.has(sb.name)) continue;
+                if (hasSolidNeighbor(sx, sy, sz)) return { sx, sy, sz, item };
+            }
+        }
+        return null;
+    };
     pending.sort((a, b) => a.y - b.y);
-    for (let pass = 0; pass < 4 && pending.length > 0 && !bot.interrupt_code; pass++) {
+    const maxPasses = Math.max(4, list.length + 4);
+    for (let pass = 0; pass < maxPasses && pending.length > 0 && !bot.interrupt_code; pass++) {
         let passPlaced = 0;
         const supported = [];
         const unsupported = [];
         for (const item of pending) {
             if (hasSolidNeighbor(item.x, item.y, item.z)) supported.push(item);
             else unsupported.push(item);
+        }
+        if (supported.length === 0 && unsupported.length > 0) {
+            const plan = findScaffoldPlan();
+            const scaf = plan ? pickScaffoldItem() : null;
+            if (plan && scaf) {
+                const scafOk = await placeBlock(bot, scaf, plan.sx, plan.sy, plan.sz, 'bottom', false, null);
+                if (scafOk) {
+                    tempScaffolds.push({ x: plan.sx, y: plan.sy, z: plan.sz });
+                    supported.push(plan.item);
+                    const idx = unsupported.indexOf(plan.item);
+                    if (idx >= 0) unsupported.splice(idx, 1);
+                }
+            }
         }
         const ordered = supported.concat(unsupported);
         const nextPending = [];
@@ -495,7 +547,7 @@ export async function placeBlocks(bot, blocks, replace = false) {
                     continue;
                 }
             }
-            if (!hasSolidNeighbor(x, y, z) && pass < 3 && supported.length > 0) {
+            if (!hasSolidNeighbor(x, y, z) && pass < maxPasses - 1 && supported.length > 0) {
                 nextPending.push(item);
                 continue;
             }
@@ -525,6 +577,12 @@ export async function placeBlocks(bot, blocks, replace = false) {
         }
         pending = nextPending;
         if (passPlaced === 0) break;
+    }
+    if (!bot.interrupt_code && tempScaffolds.length > 0) {
+        for (let i = tempScaffolds.length - 1; i >= 0 && !bot.interrupt_code; i--) {
+            const s = tempScaffolds[i];
+            await breakBlockAt(bot, s.x, s.y, s.z);
+        }
     }
     if (!bot.interrupt_code) {
         for (const item of pending) {
@@ -649,58 +707,73 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
         else await goToNearestBlock(bot, 'furnace', 4, furnaceRange);
     }
     bot.modes.pause('unstuck');
-    // (y1d) asked before the furnace is opened: no window is opened for nothing
-    let inv_counts = world.getInventoryCounts(bot);
-    if (!inv_counts[itemName] || inv_counts[itemName] < num) {
-        log(bot, `You do not have enough ${itemName} to smelt.`);
-        if (placedFurnace)
-            await collectBlock(bot, 'furnace', 1);
-        return false;
-    }
     await bot.lookAt(furnaceBlock.position);
 
     console.log('smelting...');
     const furnace = await openFurnaceAt(bot, furnaceBlock);
     if (!furnace) return false;
-    // (y1d) every way out of here closes the furnace: an open window keeps the inventory from being read again
     const leave = async () => {
-        try { await bot.closeWindow(furnace); } catch (err) { /* closed already */ }
+        try { await bot.closeWindow(furnace); } catch (err) {}
         if (placedFurnace) await collectBlock(bot, 'furnace', 1);
         return false;
     };
-    // what the last one to use the furnace left in its output is taken out: of another kind it stops the
-    // furnace, and of the same kind it would be counted as smelted here
+    const itemId = mc.getItemId(itemName);
+    const matchesSmeltOutput = (outName) => {
+        const ing = mc.getItemSmeltingIngredient(outName);
+        if (ing === itemName || ing === 'raw_' + itemName) return true;
+        if (outName === 'cooked_' + itemName) return true;
+        if (outName === 'charcoal' && (itemName.endsWith('_log') || itemName.endsWith('_wood'))) return true;
+        if (outName === 'stone' && itemName === 'cobblestone') return true;
+        if (outName === 'brick' && itemName === 'clay_ball') return true;
+        return false;
+    };
+    let total = 0;
+    let smelted_item = null;
     if (furnace.outputItem()) {
         const left = await furnace.takeOutput();
-        if (left) log(bot, `Took ${left.count} ${left.name} that was already in the furnace's output.`);
+        if (left) {
+            const leftName = left.name ?? mc.getItemName(left.type);
+            if (matchesSmeltOutput(leftName)) {
+                smelted_item = left;
+                total += left.count;
+                log(bot, `Collected ${left.count} ${leftName} already smelted in the furnace.`);
+            } else {
+                log(bot, `Took ${left.count} ${leftName} that was already in the furnace's output.`);
+            }
+        }
     }
-    // check if the furnace is already smelting something
     let input_item = furnace.inputItem();
-    if (input_item && input_item.type !== mc.getItemId(itemName) && input_item.count > 0) {
-        // a furnace that burns is somebody's work. A cold one only has leftovers in it
-        const lit = bot.blockAt(furnaceBlock.position)?.getProperties?.().lit;
-        if (lit === true || lit === 'true') {
+    const litProp = bot.blockAt(furnaceBlock.position)?.getProperties?.().lit;
+    const isLit = litProp === true || litProp === 'true';
+    if (input_item && input_item.type !== itemId && input_item.count > 0) {
+        if (isLit) {
             log(bot, `The furnace is currently smelting ${mc.getItemName(input_item.type)}. Wait for it, use another furnace, or empty this one with clearFurnace.`);
             return await leave();
         }
         const left = await furnace.takeInput();
         log(bot, `Took ${left?.count ?? input_item.count} ${mc.getItemName(input_item.type)} that was left in the cold furnace's input.`);
+        input_item = null;
     }
 
-    const itemId = mc.getItemId(itemName);
     const existingInput = input_item && input_item.type === itemId ? input_item.count : 0;
-    const toPutInput = Math.max(0, num - existingInput);
+    const remainingNeed = Math.max(0, num - total);
+    const toPutInput = Math.max(0, remainingNeed - existingInput);
+    const inv_counts = world.getInventoryCounts(bot);
+    if (toPutInput > 0 && (!inv_counts[itemName] || inv_counts[itemName] < toPutInput)) {
+        log(bot, `You do not have enough ${itemName} to smelt.`);
+        return await leave();
+    }
     const existingFuel = furnace.fuelItem();
-    if (!existingFuel) {
+    if (remainingNeed > 0 && !existingFuel && !(isLit && remainingNeed <= 1)) {
         let fuel = mc.getSmeltingFuel(bot);
         if (!fuel) {
             log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
             return await leave();
         }
         log(bot, `Using ${fuel.name} as fuel.`);
-        const put_fuel = Math.ceil(num / mc.getFuelSmeltOutput(fuel.name));
+        const put_fuel = Math.ceil(remainingNeed / mc.getFuelSmeltOutput(fuel.name));
         if (fuel.count < put_fuel) {
-            log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
+            log(bot, `You don't have enough ${fuel.name} to smelt ${remainingNeed} ${itemName}; you need ${put_fuel}.`);
             return await leave();
         }
         await furnace.putFuel(fuel.type, null, put_fuel);
@@ -710,8 +783,6 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
     if (toPutInput > 0) {
         await furnace.putInput(itemId, null, toPutInput);
     }
-    let total = 0;
-    let smelted_item = null;
     await new Promise(resolve => setTimeout(resolve, 200));
     let last_collected = Date.now();
     while (total < num) {
@@ -744,11 +815,13 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
             }
         } catch (err) {}
     }
-    if (furnace.inputItem()) {
-        try { await furnace.takeInput(); } catch (err) {}
-    }
-    if (furnace.fuelItem()) {
-        try { await furnace.takeFuel(); } catch (err) {}
+    if (!bot.interrupt_code) {
+        if (furnace.inputItem()) {
+            try { await furnace.takeInput(); } catch (err) {}
+        }
+        if (furnace.fuelItem()) {
+            try { await furnace.takeFuel(); } catch (err) {}
+        }
     }
     try { await bot.closeWindow(furnace); } catch (err) {}
     await syncInventory(bot);
@@ -1898,7 +1971,12 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 // few ticks the two fell out of step, at under a block a second
                 if (following !== target) {
                     release();
-                    bot.pathfinder.setMovements(new pf.Movements(bot));
+                    const m = new pf.Movements(bot);
+                    m.canDig = false;
+                    m.canOpenDoors = true;
+                    m.allow1by1towers = false;
+                    m.scafoldingBlocks = [];
+                    bot.pathfinder.setMovements(m);
                     bot.pathfinder.setGoal(new pf.goals.GoalFollow(target, 2), true);
                     following = target;
                 }
@@ -5870,11 +5948,15 @@ export async function moveAway(bot, distance) {
     }
     let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(new pf.Movements(bot));
+    const moveSafe = new pf.Movements(bot);
+    moveSafe.canDig = false;
+    moveSafe.canOpenDoors = true;
+    moveSafe.allow1by1towers = false;
+    moveSafe.scafoldingBlocks = [];
+    bot.pathfinder.setMovements(moveSafe);
 
     if (bot.modes.isOn('cheat')) {
-        const move = new pf.Movements(bot);
-        const path = await bot.pathfinder.getPathTo(move, inverted_goal, 10000);
+        const path = await bot.pathfinder.getPathTo(moveSafe, inverted_goal, 10000);
         let last_move = path.path[path.path.length-1];
         if (last_move) {
             let x = Math.floor(last_move.x);
@@ -5887,7 +5969,7 @@ export async function moveAway(bot, distance) {
 
     const from = pos.clone();
     try {
-        await goToGoal(bot, inverted_goal);
+        await goToGoal(bot, inverted_goal, { no_dig: true });
     } catch (err) {
         // (y2d) a closed room or an island has no place that far: said in a line, not thrown
         if (err.name !== 'NoPath' && err.name !== 'Timeout') throw err;
