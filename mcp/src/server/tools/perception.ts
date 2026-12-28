@@ -23,7 +23,7 @@ export function registerPerceptionTools(ctx: ToolContext): void {
     }, async ({ agent }: any) => {
         const res = await bridge.getHistory(agent);
         return res?.error ? err(res.error) : ok(res);
-    }, 'core');
+    }, 'exploration');
 
     register('send_chat', {
         description: 'Send a chat message (speaks publicly in Minecraft chat via !say).',
@@ -47,10 +47,10 @@ export function registerPerceptionTools(ctx: ToolContext): void {
     }, async ({ agent, full }: any) => {
         const res = bridge.getBotMemory(agent, { full: Boolean(full) });
         return res.error ? err(res.error) : ok(res);
-    }, 'core');
+    }, 'exploration');
 
     register('wait_for_chat', {
-        description: 'Wait for player chat or urgent lifecycle/combat event (wakes immediately on hurt/death with compact payload).',
+        description: 'Wait for player chat or urgent lifecycle/combat/watchdog event (wakes immediately on hurt, death, action_finished, or stalled_idle).',
         inputSchema: {
             agent: agentParam,
             timeout_ms: z.number().int().nonnegative().max(55000).optional(),

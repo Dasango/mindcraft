@@ -1,4 +1,5 @@
 import { ChatCadenceGuard } from './human_polish.js';
+import { loadProfilePersonality, type BotProfilePersonality } from './profile_personality.js';
 import { spawn, execSync } from 'node:child_process';
 import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
@@ -409,6 +410,12 @@ export class MindServerBridge {
         if (!(await this._ensureConnected(3000)))
             return { error: `MindServer on port ${this.mindserver_port} is not reachable.` };
         const text = String(message);
+        if (this.env?.MCP_CHAT_CADENCE !== '0') {
+            const gate = this.chat_cadence.check(agent, text);
+            if (!gate.allow) {
+                return { sent: false, skipped: true, reason: gate.reason, wait_ms: gate.waitMs ?? 0, agent };
+            }
+        }
         const res = await this.runCommand(agent, 'say', { message: text });
         if (res?.error)
             return { error: res.error, agent };
@@ -1501,6 +1508,10 @@ export class MindServerBridge {
         catch { }
         return report;
     }
+    getProfilePersonality(agent_name?: string | null): BotProfilePersonality | null {
+        const name = agent_name ?? this.defaultAgentName() ?? this._spawned_username ?? null;
+        return loadProfilePersonality(repo_root, name);
+    }
     _savedProfile(name: any) {
         if (!this.store || !name)
             return null;
@@ -1747,7 +1758,8 @@ export class MindServerBridge {
                     }
                     catch { }
                     this.resetStaleRunningPlans(username, 'interrupted');
-                    return { status: 'running', reused: true, username, host, port, auth: resolved.auth, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
+                    const personality = this.getProfilePersonality(username);
+                    return { status: 'running', reused: true, username, host, port, auth: resolved.auth, ...(personality ? { personality } : {}), ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
                 return { status: 'error', error: `${username} is registered but did not join the game. Call bot_status to check.` };
             }
@@ -1768,7 +1780,8 @@ export class MindServerBridge {
                     }
                     catch { }
                     this.resetStaleRunningPlans(username, 'interrupted');
-                    return { status: 'running', reused: false, created: true, username, host, port, auth: resolved.auth, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
+                    const personality = this.getProfilePersonality(username);
+                    return { status: 'running', reused: false, created: true, username, host, port, auth: resolved.auth, ...(personality ? { personality } : {}), ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
                 return { status: 'error', error: `${username} was created but did not join the game. Call bot_status to check.` };
             }
@@ -1794,7 +1807,8 @@ export class MindServerBridge {
                     }
                     catch { }
                     this.resetStaleRunningPlans(username, 'interrupted');
-                    return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid, ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
+                    const personality = this.getProfilePersonality(username);
+                    return { status: 'running', reused: false, username, host, port, auth: resolved.auth, pid: child.pid, ...(personality ? { personality } : {}), ...(input?.include_profile ? { saved_profile: this._savedProfile(username) } : {}) };
                 }
             }
             catch { }

@@ -12,7 +12,7 @@ const DYNAMIC_DESCRIPTION_OVERRIDES: Record<string, string> = {
 
 const batchItemSchema = z.object({
     agent: z.string().min(1).describe('Target bot name.'),
-    command: z.string().min(1).optional().describe('Command or high-level action (e.g. collectBlocks, craftRecipe, goTo, givePlayer, say, execute_plan, get_state).'),
+    command: z.string().min(1).optional().describe('Command or high-level action (e.g. send_chat, goTo, follow, collectBlocks, craftRecipe, givePlayer, execute_plan, get_state).'),
     tool: z.string().min(1).optional().describe('Alias for command.'),
     params: z.record(z.string(), z.unknown()).optional(),
     timeout_ms: z.number().int().nonnegative().optional(),
@@ -52,6 +52,12 @@ async function runBatchItem(bridge: any, item: any) {
             const r = await bridge.equipBestWeapon(item.agent);
             return r?.error ? { agent: item.agent, command: cmd, ok: false, error: r.error } : { agent: item.agent, command: cmd, ok: true, result: r };
         }
+        if (cmd === 'send_chat') {
+            const msg = String(params.message ?? params.text ?? '');
+            if (!msg) return { agent: item.agent, command: cmd, ok: false, error: 'send_chat requires params.message.' };
+            const r = await bridge.sendChat(item.agent, msg);
+            return r?.error ? { agent: item.agent, command: cmd, ok: false, error: r.error } : { agent: item.agent, command: cmd, ok: true, result: r };
+        }
         if (item.background) {
             const job = bridge.startJob(item.agent, cmd, params, item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms });
             return { agent: item.agent, command: cmd, ok: true, job };
@@ -87,7 +93,7 @@ export function registerCommandTools(ctx: ToolContext): void {
     }, 'core');
 
     register('batch_actions', {
-        description: 'Execute multiple per-bot actions concurrently in one call (supports any command plus execute_plan, save_plan, get_state, equip_best_weapon). Use to coordinate 2-8 bots in parallel with zero idle gaps.',
+        description: 'Execute multiple actions concurrently in one call (supports send_chat plus any command, execute_plan, save_plan, get_state, equip_best_weapon) so a bot can chat and act in parallel with zero extra turns.',
         inputSchema: {
             actions: z.array(batchItemSchema).min(1).max(16),
         },

@@ -1,5 +1,6 @@
 import { HumanPolishController } from './human_polish.js';
 import { System1Controller, type System1Digest } from '../brain/bt.js';
+import { ActionProgressWatchdog } from './watchdog.js';
 
 type EnvLike = Record<string, string | undefined>;
 
@@ -7,12 +8,16 @@ export interface ReflexOptions {
     enabled?: boolean;
     wanderEnabled?: boolean;
     drownEnabled?: boolean;
+    watchdogEnabled?: boolean;
     idleMs?: number;
     tickMs?: number;
     wanderRadius?: number;
     wanderSeconds?: number;
     wanderCooldownMs?: number;
     rescueCooldownMs?: number;
+    stallThresholdMs?: number;
+    recoveryGraceMs?: number;
+    actionEndGraceMs?: number;
     now?: () => number;
     log?: (msg: string) => void;
 }
@@ -20,10 +25,12 @@ export interface ReflexOptions {
 export interface ReflexBridge {
     states: Record<string, any>;
     agents?: Array<{ name: string; in_game?: boolean }>;
-    jobs?: Map<string, { agent?: string; status?: string }>;
+    jobs?: Map<string, { agent?: string; name?: string; status?: string }>;
     last_activity_at?: Record<string, number>;
     in_flight_commands?: Record<string, number>;
+    block_changes?: { recentStructured?(agent: string): any[] };
     env?: EnvLike;
+    _recordLifecycleEvent?(type: any, agent: any, detail: any, at: string): void;
     runCommand(agent: string, name: string, params?: Record<string, unknown>, opts?: Record<string, unknown>): Promise<any>;
 }
 
@@ -34,7 +41,7 @@ export const FLUID_NAMES = new Set(['water', 'flowing_water', 'bubble_column', '
 
 export const PASSIVE_TOOLS = new Set([
     'wait_for_chat', 'get_state', 'bot_status', 'list_agents', 'get_history', 'get_bot_memory', 'inbox', 'bot_events',
-    'job_status', 'list_jobs', 'get_vision', 'brain_status', 'list_plans',
+    'job_status', 'list_jobs', 'get_vision', 'brain_status', 'list_plans', 'load_skill',
 ]);
 
 const STOP_TOOLS = new Set(['stop_agent', 'stop_wander', 'stop_bot']);
@@ -85,6 +92,7 @@ export class IdleReflexLoop {
     enabled: boolean;
     wanderEnabled: boolean;
     drownEnabled: boolean;
+    watchdogEnabled: boolean;
     idleMs: number;
     tickMs: number;
     wanderRadius: number;
@@ -99,12 +107,14 @@ export class IdleReflexLoop {
     ticking = false;
     system1: System1Controller;
     humanPolish: HumanPolishController;
+    watchdog: ActionProgressWatchdog;
 
     constructor(bridge: ReflexBridge, opts: ReflexOptions = {}) {
         this.bridge = bridge;
         this.enabled = opts.enabled ?? true;
         this.wanderEnabled = opts.wanderEnabled ?? true;
         this.drownEnabled = opts.drownEnabled ?? true;
+        this.watchdogEnabled = opts.watchdogEnabled ?? (this.enabled && !isOff(bridge?.env?.MCP_WATCHDOG));
         this.idleMs = opts.idleMs ?? 60000;
         this.tickMs = opts.tickMs ?? 2000;
         this.wanderRadius = opts.wanderRadius ?? 7;
@@ -115,10 +125,16 @@ export class IdleReflexLoop {
         this.log = opts.log ?? ((m) => console.error(m));
         this.system1 = new System1Controller({ now: this.now });
         this.humanPolish = new HumanPolishController(this.now);
+        this.watchdog = new ActionProgressWatchdog({
+            stallThresholdMs: opts.stallThresholdMs,
+            recoveryGraceMs: opts.recoveryGraceMs,
+            actionEndGraceMs: opts.actionEndGraceMs,
+            now: this.now,
+        });
     }
 
     start() {
-        if (!this.enabled || this.timer || (!this.wanderEnabled && !this.drownEnabled)) return false;
+        if (!this.enabled || this.timer || (!this.wanderEnabled && !this.drownEnabled && !this.watchdogEnabled)) return false;
         this.stopped = false;
         this.timer = setInterval(() => { this.tick().catch(() => {}); }, this.tickMs);
         (this.timer as any).unref?.();
@@ -132,6 +148,7 @@ export class IdleReflexLoop {
         this.bots.clear();
         this.system1.clear();
         this.humanPolish.clear();
+        this.watchdog.clear();
     }
 
     private bot(name: string): BotReflexState {
@@ -152,10 +169,14 @@ export class IdleReflexLoop {
 
     onToolStart(name: string, args: any = {}) {
         if (!this.enabled || this.stopped || isPassiveTool(name)) return;
+        const actionName = name === 'run_command' && typeof args?.name === 'string' ? args.name : name;
         for (const n of this.names(args)) {
             const b = this.bot(n);
             b.acting++;
             b.lastActive = this.now();
+            if (this.watchdogEnabled) {
+                this.watchdog.onActionStart(n, actionName, this.bridge.states?.[n]);
+            }
             if (b.wanderRunning) {
                 b.wanderRunning = false;
                 b.lastWanderEnd = this.now();
@@ -173,9 +194,15 @@ export class IdleReflexLoop {
             const b = this.bot(n);
             if (!passive) b.acting = Math.max(0, b.acting - 1);
             if (!passive) b.lastActive = this.now();
-            if (name === 'stop_bot') this.bots.delete(n);
+            if (name === 'stop_bot') {
+                this.bots.delete(n);
+                this.watchdog.clear(n);
+            }
         }
-        if (name === 'stop_bot' && !args?.agent) this.bots.clear();
+        if (name === 'stop_bot' && !args?.agent) {
+            this.bots.clear();
+            this.watchdog.clear();
+        }
     }
 
     onChat(agent?: string) {
@@ -193,11 +220,15 @@ export class IdleReflexLoop {
         return !!this.bridge.states?.[name]?.gameplay;
     }
 
-    private jobRunning(name: string): boolean {
+    private activeJob(name: string): { name?: string } | null {
         const jobs = this.bridge.jobs;
-        if (!jobs || typeof jobs.values !== 'function') return false;
-        for (const j of jobs.values()) if (j && j.agent === name && j.status === 'running') return true;
-        return false;
+        if (!jobs || typeof jobs.values !== 'function') return null;
+        for (const j of jobs.values()) if (j && j.agent === name && j.status === 'running') return j;
+        return null;
+    }
+
+    private jobRunning(name: string): boolean {
+        return this.activeJob(name) !== null;
     }
 
     private commandInFlight(name: string): boolean {
@@ -256,6 +287,36 @@ export class IdleReflexLoop {
                 }
             }
             if (b.wetTicks > 0) return;
+        }
+
+        if (this.watchdogEnabled) {
+            const job = this.activeJob(name);
+            const blockChangeCount = this.bridge.block_changes?.recentStructured?.(name)?.length ?? 0;
+            const decision = this.watchdog.evaluate({
+                agent: name,
+                state,
+                isIdle: isBotIdle(state),
+                actingCount: b.acting,
+                commandInFlight: this.commandInFlight(name),
+                jobRunning: job !== null,
+                activeJobName: job?.name ?? null,
+                wanderRunning: b.wanderRunning,
+                rescuing: b.rescuing,
+                blockChangeCount,
+            });
+            if (decision.kind === 'recover') {
+                try {
+                    const btRes = await this.system1.tick(name, state, this.bridge);
+                    if (btRes !== 'success') {
+                        await this.bridge.runCommand(name, 'moveAway', { distance: 2 }, { timeout_ms: 6000, _reflex: true }).catch(() => {});
+                    }
+                } catch { }
+                this.watchdog.onRecoveryComplete(name, this.bridge.states?.[name] ?? state);
+                return;
+            }
+            if (decision.kind === 'wake') {
+                this.bridge._recordLifecycleEvent?.(decision.signal.type, name, decision.signal.detail, decision.signal.at);
+            }
         }
 
         if (b.acting === 0 && !b.rescuing && !this.commandInFlight(name) && isBotIdle(state) && !this.jobRunning(name)) {

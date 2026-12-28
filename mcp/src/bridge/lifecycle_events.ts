@@ -7,6 +7,8 @@ export const URGENT_LIFECYCLE_EVENTS = new Set([
     'hurt',
     'bot_died',
     'respawn',
+    'action_finished',
+    'stalled_idle',
 ]);
 
 export interface LifecycleEventRecord {
@@ -31,7 +33,9 @@ export function normalizeLifecycleEventType(type: any): string | null {
         type === 'hurt' ||
         type === 'flee' ||
         type === 'bot_died' ||
-        type === 'respawn'
+        type === 'respawn' ||
+        type === 'action_finished' ||
+        type === 'stalled_idle'
     ) {
         return type;
     }
@@ -124,16 +128,23 @@ export function buildUrgentChatPayload(input: {
         if (d.health !== undefined) item.health = d.health;
         else if (d.to_health !== undefined) item.health = d.to_health;
         if (d.reason !== undefined) item.reason = d.reason;
+        if (d.cause !== undefined) item.cause = d.cause;
+        if (d.previous_action !== undefined) item.previous_action = d.previous_action;
+        if (d.action !== undefined) item.action = d.action;
+        if (d.active_goal !== undefined) item.active_goal = d.active_goal;
+        if (d.stalled_ms !== undefined) item.stalled_ms = d.stalled_ms;
+        if (d.recovery_attempted !== undefined) item.recovery_attempted = d.recovery_attempted;
         if (d.possible_sources !== undefined) item.possible_sources = d.possible_sources;
         return item;
     });
     const isCombat = events.some((ev) => ev.type === 'hurt' || ev.type === 'bot_died');
+    const isWatchdog = events.some((ev) => ev.type === 'action_finished' || ev.type === 'stalled_idle');
     const pos = agentState?.gameplay?.position ?? null;
     const health = agentState?.gameplay?.health ?? null;
     const urgent: any = {
         woken_by_event: true,
         timed_out: false,
-        scenario: isCombat ? 'combat' : 'lifecycle',
+        scenario: isCombat ? 'combat' : isWatchdog ? 'watchdog' : 'lifecycle',
         events: compactEvents,
     };
     if (pos) urgent.pos = pos;

@@ -8,3 +8,5 @@ export * from './helpers.js';
 export * from './mindserver.js';
 export * from './survival_instincts.js';
 export * from './human_polish.js';
+export * from './watchdog.js';
+export * from './profile_personality.js';

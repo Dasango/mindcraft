@@ -1,7 +1,4 @@
-// Protocol tests: spawn the real server over stdio and speak actual MCP to it,
-// the way Claude Code/OpenCode will. No Minecraft needed: with no MindServer up,
-// start_bot must ask for a LAN address and command tools must fail cleanly.
-// Run with: npm --prefix mcp test
+
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,9 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const server_path = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../server.js');
-// A port nothing should be listening on, so "no bot" is deterministic. The runner's
-// real MindServer uses 8099 by default; if 18099 happens to be taken the start_bot
-// needs_input assertions still hold (they return before any connection attempt).
+
 const TEST_MINDSERVER_PORT = '18099';
 
 async function withClient(run) {
@@ -33,7 +28,7 @@ async function withClient(run) {
     }
 }
 
-const TEXT_TOOLS = ['start_bot', 'bot_status', 'stop_bot', 'list_agents', 'get_state', 'get_history', 'send_chat', 'set_mode', 'run_command'];
+const TEXT_TOOLS = ['start_bot', 'bot_status', 'stop_bot', 'list_agents', 'get_state', 'send_chat', 'wait_for_chat', 'solve_goal', 'batch_actions', 'run_command', 'load_skill'];
 
 test('initialize answers with this server and lists the lifecycle tools before any bot exists', async () => {
     await withClient(async (client) => {

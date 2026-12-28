@@ -36,7 +36,7 @@ export function registerMemoryTools(ctx: ToolContext): void {
             ...(resolved !== undefined ? { resolved } : {}),
         });
         return res.ok ? ok({ agent: name, saved: res.fact, ...(res.removed ? { removed: res.removed } : {}) }) : err(res.error ?? 'failed to save memory');
-    }, 'core');
+    }, 'exploration');
 
     register('recall_memory', {
         description: 'Recall persisted bot memories by query, category, or tier.',
@@ -59,7 +59,7 @@ export function registerMemoryTools(ctx: ToolContext): void {
             limit: limit ?? 8,
         });
         return ok({ agent: name, facts });
-    }, 'core');
+    }, 'exploration');
 
     register('forget_memory', {
         description: 'Delete a bot memory by key or id.',
@@ -75,5 +75,5 @@ export function registerMemoryTools(ctx: ToolContext): void {
         const { name, memory } = memoryFor(agent);
         const res = memory.semantic.apply({ op: 'forget', ...(key ? { key } : {}), ...(id ? { id } : {}) });
         return res.ok ? ok({ agent: name, forgotten: true, key: key ?? null, id: id ?? null }) : err(res.error ?? 'memory not found');
-    }, 'core');
+    }, 'exploration');
 }

@@ -21,7 +21,7 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
 - **Check `needs` in `get_state`** (only present when triggered, e.g. `low_hunger_no_food`, `low_health`, `partial_plan:<id>`) and verify `status`, `stopped_at_y`, and `missing_materials` on `execute_plan` before claiming any build or craft succeeded.
 - **Stay in the `wait_for_chat` loop** after every action/reply; on `timed_out`, inspect `idle_hint` (`unfinished_plan`, `needs_recovery`, `night_outdoors`, `free_to_propose_activity`) and act proactively instead of doing nothing.
 - **React immediately when `woken_by_event: true`:** `wait_for_chat` wakes in ~50–200 ms on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, `bot_restarted` with a compact emergency payload, and automatically switches the toolset to `combat`.
-- **Use `set_scenario` (`general` | `combat` | `building`)** when entering focused building or combat to trim tool schemas; `combat` switches automatically on damage/death and returns to `general` when `wait_for_chat` goes calm.
+- **Use `load_skill` (`combat` | `building` | `gathering` | `inventory` | `exploration` | `all` | `core`)** to load tool packs on demand from the lightweight core (~11–14 tools). See `mcp/TOOLS_MAP.md` for the full tool-to-pack matrix.
 - **Use `save_plan` + `execute_plan`** for any multi-block build, wall, floor, roof, or excavation (0 LLM tokens, resumable, cancelable via `cancel_job`).
 - **Run `inspect_shelter`** (shape-agnostic 3D flood-fill, 0 LLM tokens) after building or editing any shelter to detect `roof_holes`, `wall_openings`, `doors`, and `lighting` — works for L-shaped, cave, or multi-level structures.
 - **Use `take_screenshot` on demand** (vision-capable harnesses only) when evaluating aesthetics, decoration, or visual layout. Never spam it; camera turns off automatically after 10 s.
@@ -58,7 +58,7 @@ All paths relative to `mcp/`:
 - `server.js` — Minimal stdio entrypoint importing `dist/server/main.js`.
 - `src/server/` — Modular MCP server:
   - `create.ts` — Clean orchestrator wiring `McpServer`, `ScenarioManager`, per-bot `MemoryManager`, reflex tracking, and bridge hooks.
-  - `scenarios.ts` — `ScenarioManager` managing `general` / `combat` / `building` tool groups, `MCP_VISION`, and `sendToolListChanged()`.
+  - `scenarios.ts` — `ScenarioManager` managing the lightweight core + on-demand `load_skill` packs, `MCP_VISION`, and `sendToolListChanged()`.
   - `tools/` — Focused tool registrars: `context.ts`, `lifecycle.ts`, `perception.ts`, `memory.ts`, `building.ts`, `combat.ts`, `commands.ts`, `index.ts`.
   - `main.ts` — Stdio bootstrap wiring bridge, and zero-LLM idle reflexes.
   - `mode.ts` — Reports the `agent-agnostic` server mode.
@@ -102,7 +102,8 @@ All paths relative to `mcp/`:
 
 ## 7. Where to Read More
 
-- `mcp/README.md` — Setup, harness configs, dynamic scenarios, architecture diagram, and environment variables.
+- `mcp/README.md` — Setup, harness configs, progressive skill loading, architecture diagram, and environment variables.
+- `mcp/TOOLS_MAP.md` — Complete map of all exposed MCP tools, skill packs, and `send_chat` / `batch_actions` parallelism.
 - `mcp/TODOS.md` — Local open TODOs (git-ignored).
 - `mcp/REFACTOR_PLAN.md` — Local refactor notes (git-ignored).
 ---
@@ -113,6 +114,6 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
 
 1. **Phase 1 — System 1 BT + GOAP (`mcp/src/brain/bt.ts`, `mcp/src/brain/goap.ts`)**: Deterministic zero-token Behavior Tree (hazard avoidance, critical health evasion, auto-eat, stuck recovery, night awareness) ticked inside `IdleReflexLoop`, plus backward-chaining GOAP prerequisite planner/executor exposed via `solve_goal`.
 2. **Phase 2 — Parametric 3D DSL + Grounding + Ephemeral Scaffolding (`mcp/src/builder/dsl.ts`, `grounding.ts`, `scaffolding.ts`)**: Named-part architectural DSL compiled into strict bottom-up `y`-ascending layers with BOM and support validation, terrain heightmap foundation skirts, and reverse-order ephemeral scaffold teardown via `build_architecture`.
-3. **Phase 3 — Swarm DAG + Blackboard + Depot (`mcp/src/swarm/blackboard.ts`, `dag.ts`, `depot.ts`)**: Non-chat multi-agent coordination with TTL 3D spatial zone locks, role/capability DAG scheduler with stall detection, and shared depot chest logistics via `swarm_orchestrate` and `swarm_depot`.
+3. **Decentralized Multi-Bot + Watchdog + Profile Personality (`mcp/src/bridge/watchdog.ts`, `mcp/src/bridge/profile_personality.ts`)**: Centralized swarm orchestrators removed so each bot runs independently on any MCP harness (Claude Code, Codex, OpenCode) with social/decentralized coordination. Deterministic Mineflayer physical-progress watchdog runs System 1 recovery first and emits `action_finished` / `stalled_idle` wake events to `wait_for_chat`. Casual personality prompts and few-shot examples load from `profiles/<name>.json` at startup.
 4. **Phase 4 — 3D Structural Verifier + CoALA/HDKG/AgenticCache (`mcp/src/perception/structural_verifier.ts`, `mcp/src/memory/hdkg.ts`, `agentic_cache.ts`)**: Live 3D per-layer structural audit (`verify_structure`) plus CoALA-aligned 4-tier memory with Hierarchical Directed Knowledge Graph and procedural plan caching.
 5. **Phase 5 — Language-Agnostic Human Polish (`mcp/src/bridge/human_polish.ts`)**: Natural gaze target selection, subtle idle micro-shifts, cadence jitter helpers, and structural outgoing chat cadence/duplicate suppression guard.

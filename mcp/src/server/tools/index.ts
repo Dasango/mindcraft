@@ -5,4 +5,3 @@ export * from './memory.js';
 export * from './building.js';
 export * from './combat.js';
 export * from './commands.js';
-export * from './swarm.js';

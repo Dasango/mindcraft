@@ -1,6 +1,6 @@
-import { registerSwarmTools } from './tools/swarm.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import path from 'node:path';
+import { formatPersonalityInstructions } from '../bridge/profile_personality.js';
 import { MemoryManager } from '../memory/index.js';
 import { ScenarioManager, type ScenarioName, type ToolGroup } from './scenarios.js';
 import {
@@ -16,7 +16,14 @@ import {
 } from './tools/index.js';
 
 export function createServer(bridge: any, { brain = null, reflex = null }: any = {}) {
-    const server = new McpServer({ name: 'mindcraft-mcp', version: '0.1.0' });
+    const defaultPersonality = typeof bridge?.getProfilePersonality === 'function'
+        ? bridge.getProfilePersonality()
+        : null;
+    const instructions = formatPersonalityInstructions(defaultPersonality);
+    const server = new McpServer(
+        { name: 'mindcraft-mcp', version: '0.1.0' },
+        { instructions },
+    );
     const visionEnabled = () => (bridge?.env?.MCP_VISION ?? process.env.MCP_VISION) !== '0';
     const scenarios = new ScenarioManager(server, visionEnabled);
 
@@ -73,7 +80,6 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
     registerCommandTools(ctx);
     registerCombatTools(ctx);
     registerBuildingTools(ctx);
-    registerSwarmTools(ctx);
 
     registerDynamicTools().catch(() => { });
 
@@ -82,5 +88,7 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
         registerDynamicTools,
         setScenario: (s: ScenarioName) => scenarios.apply(s, true),
         getScenario: () => scenarios.getScenario(),
+        loadSkill: (input: Parameters<ScenarioManager['loadSkill']>[0]) => scenarios.loadSkill(input, true),
+        getActiveSkills: () => scenarios.getActiveSkills(),
     };
 }

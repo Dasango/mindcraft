@@ -9,7 +9,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 async function connectTestServer(bridge) {
-    const { server } = createServer(bridge, { brain: null, reflex: null });
+    const { server, loadSkill } = createServer(bridge, { brain: null, reflex: null });
+    loadSkill({ skill: 'all' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test-client', version: '0.1.0' });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

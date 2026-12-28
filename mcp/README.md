@@ -3,7 +3,7 @@
 MCP server that lets any AI agent (**Codex**, **Claude Code**, **OpenCode**, **Cursor**, **Pi**, etc.) play Minecraft Java Edition through schema-validated native tool calls.
 
 - **Host agent as the brain:** the bot runs MindCraft's `mock` model internally.
-- **Token-efficient by design:** dynamic scenario tool pruning, 0-token local blueprints, 0-token geometry reflexes, 3D flood-fill shelter inspection, and strictly on-demand camera screenshots.
+- **Token-efficient by design:** lightweight core + on-demand `load_skill` packs (see `mcp/TOOLS_MAP.md`), 0-token local blueprints, 0-token geometry reflexes, deterministic stall/action-end watchdog, 3D flood-fill shelter inspection, and strictly on-demand camera screenshots.
 
 ---
 
@@ -83,12 +83,12 @@ claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-
 2. **Speak naturally:** Use **`say`** to talk in Minecraft chat like a real human player (brief, casual, mirroring the player's language — never narrating coordinates, phase numbers, or robotic status dumps). **NEVER use `send_chat`** to speak (it injects a message *to* the bot as if a player spoke).
 3. **Loop on `wait_for_chat`:** Immediately call `wait_for_chat({ agent, timeout_ms: 50000 })` and keep looping until the user asks to stop:
    - **Player message:** Execute with MCP tools, reply with `say`, return to `wait_for_chat`.
-   - **`woken_by_event: true`:** Wakes in ~50–200 ms on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, or `bot_restarted` with a compact emergency payload (~220 chars). Scenario auto-switches to `combat` on `hurt`/`bot_died`. React immediately (evade, equip weapon, recover, or shelter).
+   - **`woken_by_event: true`:** Wakes immediately on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, `bot_restarted`, `action_finished`, or `stalled_idle` with a compact structured payload so the bot never sits idle silently.
    - **`timed_out: true`:** Check `idle_hint` (`unfinished_plan`, `needs_recovery`, `night_outdoors`, or `free_to_propose_activity`). Act proactively or resume `wait_for_chat`.
 
 ---
 
-## 4. Dynamic Scenario System
+## 4. Progressive Skill Loading (`load_skill`)
 
 `ScenarioManager` (`mcp/src/server/scenarios.ts`) dynamically enables/disables tool groups via `sendToolListChanged()` so the LLM only pays for relevant tool schemas:
 
@@ -98,8 +98,9 @@ claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-
 | **`building`** | On | Off | On | On (unless `MCP_VISION=0`) | 7 building essentials (`say`, `goTo`, `collectBlocks`, `craftRecipe`, `smeltItem`, `placeBlockAt`, `givePlayer`) |
 | **`combat`** (auto on `hurt`/`bot_died`) | On | On | **Off** | **Off** | 6 combat essentials (`say`, `goTo`, `follow`, `attack`, `consume`, `equip`) |
 
-- **Automatic switch:** `hurt` / `bot_died` triggers `combat` immediately (~48% fewer schema tokens). Once `wait_for_chat` returns without an urgent event, the server returns to `general` automatically.
-- **Manual switch:** Call `set_scenario({ scenario: "general" | "combat" | "building" })`.
+- **Default Core:** Starts with a lightweight core (11 static + 3 dynamic movement tools) so chat turns use minimal context.
+- **Always-Visible Menu:** `load_skill` lists all packs (`combat`, `building`, `gathering`, `inventory`, `exploration`, `all`, `core`) in its description so the agent never hallucinates missing tools.
+- **Full Matrix:** See [`mcp/TOOLS_MAP.md`](./TOOLS_MAP.md) for every tool, its pack, and `send_chat` / `batch_actions` parallelism.
 
 ---
 
@@ -108,7 +109,7 @@ claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-
 | Subsystem | Tools | How It Works |
 |---|---|---|
 | **Persistent Blueprints** | `save_plan`, `execute_plan`, `list_plans`, `cancel_job` | Stores multi-block builds/excavations on disk and runs them strictly bottom-up at **0 LLM tokens**. Gates upper layers if a lower layer fails (`status: "partial"`, `stopped_at_y`, `missing_materials`), never hallucinates completion, and resumes cleanly. |
-| **Multi-Bot Swarm** | `batch_actions`, `start_bot` (`username`/`agent`) | Executes 2–16 per-bot actions concurrently in a single MCP tool call with zero idle gaps. Rare MindCraft commands remain accessible via `run_command` or `batch_actions`. |
+| **Parallel Actions & Multi-Bot** | `batch_actions`, `send_chat`, `start_bot` | Executes `send_chat` + gameplay actions concurrently in one turn. Multiple bots remain 100% independent (each can run on its own MCP harness) and coordinate socially/decentralized. |
 | **0-Token Survival Instincts** | Automatic (`bridge/survival_instincts.ts`) | Auto-crafts & equips basic tools from carried materials before bulk `collectBlocks`, auto-eats carried food when hunger drops (`<= 12`), verifies `craftRecipe` inventory deltas honestly, and surfaces compact `needs` in `get_state` only when triggered. |
 | **3D Flood-Fill Shelter Check** | `inspect_shelter` | Shape-agnostic 3D BFS from interior air (0 LLM tokens). Works on L-shaped houses, caves, multi-level builds, and irregular roofs. Returns `enclosed`, `roof_holes`, `wall_openings`, `doors`, `lighting`. |
 | **On-Demand Vision** | `take_screenshot` | Captures one compact first-person JPEG (~30 KB) via MindServer `capture-view`. Camera sleeps automatically after 10 s. Never attached to `get_state` or `wait_for_chat`. |
@@ -128,10 +129,10 @@ mcp/server.js ──▶ mcp/src/server/main.ts
                     │
                     ▼
            mcp/src/server/create.ts          (orchestrator)
-            ├── scenarios.ts                 (ScenarioManager: general/combat/building)
+            ├── scenarios.ts                 (ScenarioManager: core + load_skill packs)
             └── tools/
                  ├── context.ts              (shared helpers: ok/err/safe/agentParam)
-                 ├── lifecycle.ts            (start_bot, bot_status, stop_*, set_mode, set_scenario, jobs)
+                 ├── lifecycle.ts            (start_bot, bot_status, stop_*, set_mode, load_skill, jobs)
                  ├── perception.ts           (get_state, wait_for_chat, send_chat, take_screenshot, memory)
                  ├── memory.ts               (remember, recall_memory, forget_memory)
                  ├── building.ts             (save_plan, execute_plan, list_plans, inspect_shelter, break_block, enter_building)
@@ -188,7 +189,8 @@ npm test
 
 - `mcp/src/brain/bt.ts`, `mcp/src/brain/goap.ts` — Deterministic System 1 Behavior Tree + GOAP prerequisite planner (`solve_goal`).
 - `mcp/src/builder/dsl.ts`, `grounding.ts`, `scaffolding.ts` — Parametric 3D architectural DSL compiler, terrain grounding skirts, and ephemeral scaffold teardown (`build_architecture`).
-- `mcp/src/swarm/blackboard.ts`, `dag.ts`, `depot.ts` — Non-chat swarm Blackboard with 3D spatial locks, DAG task scheduler, and Depot Chest logistics (`swarm_orchestrate`, `swarm_depot`).
+- `mcp/src/bridge/watchdog.ts` — Deterministic Mineflayer physical-progress and action-end watchdog (System 1 unstuck recovery first, then `action_finished` / `stalled_idle` wake events).
+- `mcp/src/bridge/profile_personality.ts` — Language-agnostic casual personality loader reading `profiles/<name>.json` into MCP instructions and `start_bot`.
 - `mcp/src/perception/structural_verifier.ts` — Deterministic 3D structural verifier (`verify_structure`).
 - `mcp/src/memory/hdkg.ts`, `agentic_cache.ts` — CoALA procedural tier with Hierarchical Directed Knowledge Graph and verified plan cache.
 - `mcp/src/bridge/human_polish.ts` — Language-agnostic gaze target selector, idle micro-shifts, and structural outgoing chat cadence guard.

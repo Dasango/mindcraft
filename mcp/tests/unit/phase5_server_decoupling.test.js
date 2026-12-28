@@ -124,7 +124,7 @@ async function runServer() {
     }
 }
 
-const CORE_TOOLS = ['start_bot', 'bot_status', 'stop_bot', 'list_agents', 'get_state', 'get_history', 'send_chat', 'set_mode', 'run_command'];
+const CORE_TOOLS = ['start_bot', 'bot_status', 'stop_bot', 'list_agents', 'get_state', 'send_chat', 'wait_for_chat', 'solve_goal', 'batch_actions', 'run_command', 'load_skill'];
 
 test('phase5 server: runs agent-agnostic without instantiating the brain', async () => {
     const r = await runServer();

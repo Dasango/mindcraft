@@ -36,7 +36,8 @@ class FakeSocket {
 }
 
 async function connectTestServer(bridge) {
-    const { server } = createServer(bridge);
+    const { server, loadSkill } = createServer(bridge);
+    loadSkill({ skill: 'all' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test-client', version: '0.0.1' });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

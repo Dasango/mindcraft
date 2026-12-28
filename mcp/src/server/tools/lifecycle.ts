@@ -1,5 +1,9 @@
 import { z } from 'zod';
+import { LOAD_SKILL_DESCRIPTION } from '../scenarios.js';
 import { agentParam, err, ok, text, type ToolContext } from './context.js';
+
+const skillEnum = z.enum(['combat', 'building', 'gathering', 'inventory', 'exploration']);
+const loadSkillTargetEnum = z.enum(['combat', 'building', 'gathering', 'inventory', 'exploration', 'all', 'core']);
 
 export function registerLifecycleTools(ctx: ToolContext): void {
     const { bridge, brain, scenarios, register, registerDynamicTools } = ctx;
@@ -55,7 +59,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
     }, async ({ agent }: any) => {
         const res = await bridge.stopAgent(agent);
         return res.error ? err(res.error) : ok(res);
-    }, 'core');
+    }, 'exploration');
 
     register('list_agents', {
         description: 'List known bots and in-game status.',
@@ -74,15 +78,19 @@ export function registerLifecycleTools(ctx: ToolContext): void {
     }, async ({ agent, mode_name, on }: any) => {
         const res = await bridge.setMode(agent, mode_name, on);
         return res?.error ? err(res.error) : ok(res);
-    }, 'core');
+    }, ['combat', 'exploration']);
 
-    register('set_scenario', {
-        description: 'Switch active tool scenario (general | combat | building) to trim tool schemas for the current situation.',
+    register('load_skill', {
+        description: LOAD_SKILL_DESCRIPTION,
         inputSchema: {
-            scenario: z.enum(['general', 'combat', 'building']),
+            skill: loadSkillTargetEnum.optional().describe('Single skill pack to load (combat|building|gathering|inventory|exploration|all|core).'),
+            skills: z.array(skillEnum).optional().describe('Multiple skill packs to load together.'),
+            mode: z.enum(['replace', 'add', 'unload']).optional().describe('replace (default) swaps active skills, add stacks on top, unload removes them.'),
         },
         annotations: {},
-    }, async ({ scenario }: any) => ok(scenarios.apply(scenario, true)), 'core');
+    }, async ({ skill, skills, mode }: any) => {
+        return ok(scenarios.loadSkill({ skill, skills, mode }, true));
+    }, 'core');
 
     if (brain) {
         register('brain_status', {
@@ -94,22 +102,23 @@ export function registerLifecycleTools(ctx: ToolContext): void {
         register('set_brain', {
             description: 'Toggle built-in brain loop or update its models.',
             inputSchema: {
-                on: z.boolean().optional(),
-                reflex_model: z.string().optional(),
-                planner_model: z.string().optional(),
+                enabled: z.boolean().optional(),
+                fast_model: z.string().optional(),
+                deep_model: z.string().optional(),
+                think_interval_ms: z.number().int().positive().optional(),
             },
-            annotations: { openWorldHint: true },
-        }, async (args: any) => ok(brain.configure(args ?? {})), 'core');
+            annotations: {},
+        }, async (args: any) => ok(brain.configure(args)), 'core');
     }
 
     register('job_status', {
         description: 'Poll an async job status and result.',
-        inputSchema: { id: z.string().min(1) },
+        inputSchema: {
+            id: z.string().optional(),
+            agent: agentParam,
+        },
         annotations: { readOnlyHint: true },
-    }, async ({ id }: any) => {
-        const job = bridge.jobStatus(id);
-        return job.error && !job.name ? err(job.error) : ok(job);
-    }, 'core');
+    }, async ({ id, agent }: any) => ok(bridge.getJob(id, agent)), ['building', 'gathering']);
 
     register('cancel_job', {
         description: 'Cancel a background job by id or agent and stop the bot.',
@@ -118,5 +127,8 @@ export function registerLifecycleTools(ctx: ToolContext): void {
             agent: agentParam,
         },
         annotations: { destructiveHint: true },
-    }, async ({ id, agent }: any) => ok(await bridge.cancelJob({ id, agent })), 'core');
+    }, async ({ id, agent }: any) => {
+        const res = await bridge.cancelJob(id, agent);
+        return res.error ? err(res.error) : ok(res);
+    }, ['building', 'gathering']);
 }
