@@ -2826,7 +2826,7 @@ export async function breakBlockAt(bot, x, y, z) {
 }
 
 
-export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
+export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false, facing=null) {
     /**
      * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of. In creative mode the item is supplied automatically, it does not need to be in your inventory.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -2843,6 +2843,9 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
      * await skills.placeBlock(bot, "torch", p.x + 1, p.y, p.x, 'side');
      **/
     const target_dest = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+
+    const state_facing = blockType.match(/facing=(north|south|east|west)/)?.[1] ?? null;
+    const want_facing = ['north', 'south', 'east', 'west'].includes(facing) ? facing : state_facing;
 
     if (blockType === 'air') {
         log(bot, `Placing air (removing block) at ${target_dest}.`);
@@ -3017,7 +3020,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
                     } catch (err) { break; }
                 }
                 bot.setControlState('jump', false);
-                if (placed_under || bot.blockAt(target_dest)?.name === blockType) {
+                if ((placed_under && bot.blockAt(target_dest)?.name !== 'air') || bot.blockAt(target_dest)?.name === blockType) {
                     log(bot, `Placed ${blockType} at ${target_dest}, under your feet: there was no room to step back.`);
                     await new Promise(resolve => setTimeout(resolve, 200));
                     return true;
@@ -3079,7 +3082,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
                 if (sp.equals(target_dest)) continue;
                 if (buildOffBlock && sp.equals(buildOffBlock.position)) continue;
                 const mid = bot.blockAt(sp);
-                if (mid && mid.boundingBox === 'block') return mid;
+                if (mid && mid.boundingBox === 'block' && !mid.name.endsWith('_carpet')) return mid;
             }
             return null;
         };
@@ -3113,10 +3116,25 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         }
         else {
             await bot.equip(block_item, 'hand');
-            await bot.lookAt(buildOffBlock.position.offset(0.5, 0.5, 0.5));
-            await bot.placeBlock(buildOffBlock, faceVec);
-            log(bot, `Placed ${blockType} at ${target_dest}.`);
+            const before_name = bot.blockAt(target_dest)?.name;
+            if (want_facing) {
+                const yaw = { north: 0, south: Math.PI, east: -Math.PI / 2, west: Math.PI / 2 }[want_facing];
+                await bot.look(yaw, 0, true);
+                await bot.waitForTicks(2);
+                await bot._placeBlockWithOptions(buildOffBlock, faceVec, { swingArm: 'right', forceLook: 'ignore' });
+            }
+            else {
+                await bot.lookAt(buildOffBlock.position.offset(0.5, 0.5, 0.5));
+                await bot.placeBlock(buildOffBlock, faceVec);
+            }
             await new Promise(resolve => setTimeout(resolve, 200));
+            const after = bot.blockAt(target_dest);
+            const after_name = after?.name ?? 'air';
+            if (['air', 'cave_air', 'void_air'].includes(after_name) || (after_name === before_name && empty_blocks.includes(after_name))) {
+                log(bot, `Failed to place ${blockType} at ${target_dest}: the block there is still ${after_name}.`);
+                return false;
+            }
+            log(bot, `Placed ${blockType} at ${target_dest}.`);
             return true;
         }
     } catch (err) {
@@ -3419,7 +3437,21 @@ export async function viewChest(bot, chest_block=null) {
      * @example
      * await skills.viewChest(bot);
      * **/
-    let chest = chest_block ?? nearestOpenableChest(bot);
+    let chest = chest_block;
+    if (!chest) {
+        const chests = nearbyChests(bot);
+        const by = bot.entity.position.y;
+        const same_level = chests.filter(c => Math.abs(c.position.y - by) <= 4);
+        chest = same_level.find(c => !chestBlocker(bot, c)) ?? same_level[0] ?? null;
+        if (!chest) {
+            const below = chests.find(c => c.position.y < by - 4);
+            if (below) {
+                log(bot, `The nearest chest is underground at x:${below.position.x}, y:${below.position.y}, z:${below.position.z}, more than 4 blocks below you. Not going down into a cave for it; give its coordinates to use it.`);
+                return false;
+            }
+        }
+    }
+    chest = chest ?? (chest_block ? null : nearestOpenableChest(bot));
     if (!chest) {
         log(bot, `Could not find a chest nearby.`);
         return false;
@@ -6744,8 +6776,49 @@ export async function goToSurface(bot) {
         log(bot, `Already on the surface at y=${pos.y}.`);
         return true;
     }
-    const success = await goToPosition(bot, spot.x, spot.y, spot.z, 0);
-    log(bot, success ? `Reached the surface at y=${spot.y}.` : `Could not reach the surface at ${spot}.`);
+    let success = false;
+    let timer = null;
+    try {
+        success = await Promise.race([
+            goToPosition(bot, spot.x, spot.y, spot.z, 0).catch(() => false),
+            new Promise(resolve => { timer = setTimeout(() => { bot.pathfinder.stop(); resolve(false); }, 20000); }),
+        ]);
+    } catch (err) {
+        success = false;
+    } finally {
+        clearTimeout(timer);
+    }
+    if (!success && !bot.interrupt_code && bot.entity.position.y < spot.y - 0.5) {
+        const pillar_names = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite', 'netherrack'];
+        for (let step = 0; step < 4 && bot.entity.position.y < spot.y - 0.5 && !bot.interrupt_code; step++) {
+            const feet = bot.entity.position.floored();
+            const headroom = bot.blockAt(feet.offset(0, 2, 0));
+            if (headroom && headroom.boundingBox === 'block') break;
+            const item = bot.inventory.items().find(i => pillar_names.includes(i.name) || i.name.endsWith('_planks'));
+            const under = bot.blockAt(feet.offset(0, -1, 0));
+            if (!item || !under || under.boundingBox !== 'block') break;
+            await bot.equip(item, 'hand');
+            await bot.lookAt(under.position.offset(0.5, 1, 0.5), true);
+            const start_y = bot.entity.position.y;
+            bot.setControlState('jump', true);
+            let placed = false;
+            for (let tick = 0; tick < 12 && !placed; tick++) {
+                await bot.waitForTicks(1);
+                if (bot.entity.position.y < start_y + 1) continue;
+                bot.setControlState('jump', false);
+                try {
+                    await bot.placeBlock(under, new Vec3(0, 1, 0));
+                    placed = true;
+                } catch (err) { break; }
+            }
+            bot.setControlState('jump', false);
+            await bot.waitForTicks(3);
+            if (!placed) break;
+        }
+        const now = bot.entity.position;
+        success = now.y >= spot.y - 0.5;
+    }
+    log(bot, success ? `Reached the surface at y=${bot.entity.position.floored().y}.` : `Could not reach the surface at ${spot}.`);
     return success;
 }
 

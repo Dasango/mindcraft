@@ -125,7 +125,7 @@ export class MindServerBridge {
                     t.unref?.();
                 }
             }
-            this.agents = next;
+            this.agents = this._applyStopped(next);
         });
         socket.on('state-update', (states: any) => {
             if (!states || typeof states !== 'object')
@@ -259,13 +259,13 @@ export class MindServerBridge {
     }
     async listAgents() {
         if (!(await this._ensureConnected(2000)))
-            return this.agents;
+            return this._applyStopped(this.agents);
         if (this.agents.length)
-            return this.agents;
+            return this._applyStopped(this.agents);
         const statuses = await this._emitAck('get-agent-statuses', 4000);
         if (Array.isArray(statuses))
-            return statuses.map((s: any) => ({ name: s.name, in_game: s.status !== 'offline', status: s.status, action: s.action ?? null }));
-        return this.agents;
+            return this._applyStopped(statuses.map((s: any) => ({ name: s.name, in_game: s.status !== 'offline', status: s.status, action: s.action ?? null })));
+        return this._applyStopped(this.agents);
     }
     async getState(agent_name: any, wait_ms: any = 2500, opts: any = {}): Promise<any> {
         if (!(await this._ensureConnected(2000)))
@@ -1602,7 +1602,17 @@ export class MindServerBridge {
             return { error: e.message };
         }
     }
+    _stopped_agents = new Set<string>();
+    _all_stopped = false;
+    _applyStopped(list: any) {
+        const arr = Array.isArray(list) ? list : [];
+        return arr.map((a: any) => (this._all_stopped || this._stopped_agents.has(a?.name)) ? { ...a, in_game: false, status: 'offline' } : a);
+    }
     _markStopped(name: any = null) {
+        if (name)
+            this._stopped_agents.add(name);
+        else
+            this._all_stopped = true;
         this.agents = (this.agents ?? []).map((a: any) => (!name || a.name === name) ? { ...a, in_game: false, status: 'offline' } : a);
         for (const n of Object.keys(this.states ?? {})) {
             if (!name || n === name)
@@ -1650,7 +1660,9 @@ export class MindServerBridge {
             mindserver_connected: !!this.socket?.connected,
             spawned_by_mcp: !!this.child,
             pid: this.child?.pid ?? null,
-            agents: this.agents,
+            agents: this._applyStopped(this.agents),
+            in_game: this._applyStopped(this.agents).some((a: any) => a.in_game),
+            socket_connected: !!this.socket?.connected && this._applyStopped(this.agents).some((a: any) => a.in_game),
             default_agent: this.defaultAgentName(),
             child_info: this.child_info,
             recent_bot_output: full ? this.bot_output.slice(-20) : this._compactBotOutput(15, 1200),
@@ -1749,6 +1761,8 @@ export class MindServerBridge {
         if (!resolved.ok)
             return 'needs_input' in resolved ? { status: 'needs_input', needs_input: resolved.needs_input } : { status: 'error', error: resolved.error };
         const { host, port, username } = resolved;
+        this._all_stopped = false;
+        this._stopped_agents.delete(username);
         let already_up = false;
         try {
             await this.connect(1500);

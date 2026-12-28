@@ -131,13 +131,16 @@ class MindServerProxy {
                 const bot = this.agent?.bot;
                 const vision = this.agent?.vision_interpreter;
                 if (!bot || !vision) return callback?.({ status: 'agent not ready' });
-                if (Array.isArray(opts?.look_at) && opts.look_at.length >= 3 && bot.entity?.position) {
-                    const p = bot.entity.position.clone().set(Number(opts.look_at[0]), Number(opts.look_at[1]), Number(opts.look_at[2]));
+                const la = opts?.look_at;
+                const look_coords = Array.isArray(la) && la.length >= 3 ? la
+                    : (la && typeof la === 'object' && la.x !== undefined && la.y !== undefined && la.z !== undefined) ? [la.x, la.y, la.z] : null;
+                if (look_coords && bot.entity?.position) {
+                    const p = bot.entity.position.clone().set(Number(look_coords[0]), Number(look_coords[1]), Number(look_coords[2]));
                     await bot.lookAt(p, true);
-                    await bot.waitForTicks(2);
+                    await bot.waitForTicks(3);
                 } else if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
                     await bot.look(opts.yaw, opts.pitch, true);
-                    await bot.waitForTicks(2);
+                    await bot.waitForTicks(3);
                 }
                 const quality = typeof opts?.quality === 'number' ? opts.quality : 0.65;
                 let view = await vision.getViewFrame(quality);

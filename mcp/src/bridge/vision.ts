@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export interface ScreenshotOptions {
-    look_at?: [number, number, number];
+    look_at?: [number, number, number] | { x: number; y: number; z: number };
     yaw?: number;
     pitch?: number;
     quality?: number;
@@ -23,8 +23,12 @@ export async function captureScreenshot(
     }
     const quality = typeof opts?.quality === 'number' && opts.quality > 0 && opts.quality <= 1 ? opts.quality : 0.65;
     const payload: any = { quality };
-    if (Array.isArray(opts?.look_at) && opts.look_at.length >= 3) {
-        payload.look_at = opts.look_at.slice(0, 3).map(Number);
+    const la: any = opts?.look_at;
+    if (Array.isArray(la) && la.length >= 3) {
+        payload.look_at = la.slice(0, 3).map(Number);
+    }
+    else if (la && typeof la === 'object' && la.x !== undefined && la.y !== undefined && la.z !== undefined) {
+        payload.look_at = [Number(la.x), Number(la.y), Number(la.z)];
     }
     if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
         payload.yaw = opts.yaw;

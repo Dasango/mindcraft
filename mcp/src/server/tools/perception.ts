@@ -65,7 +65,7 @@ export function registerPerceptionTools(ctx: ToolContext): void {
         description: 'On-demand compact first-person JPEG screenshot (vision-capable harnesses; disabled when MCP_VISION=0 or during combat).',
         inputSchema: {
             agent: agentParam,
-            look_at: z.tuple([z.number(), z.number(), z.number()]).optional(),
+            look_at: z.union([z.tuple([z.number(), z.number(), z.number()]), z.object({ x: z.number(), y: z.number(), z: z.number() })]).optional(),
             yaw: z.number().optional(),
             pitch: z.number().optional(),
             quality: z.number().min(0.2).max(0.95).optional(),

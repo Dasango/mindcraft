@@ -351,10 +351,11 @@ export const actionsList = [
             'type': { type: 'string', description: 'The block to place (or "air" to break).' },
             'x': { type: 'int', description: 'x coordinate' },
             'y': { type: 'int', description: 'y coordinate' },
-            'z': { type: 'int', description: 'z coordinate' }
+            'z': { type: 'int', description: 'z coordinate' },
+            'facing': { type: 'string', description: 'Optional direction the block should face (north, south, east, west), for stairs and other directional blocks.', optional: true, default: null }
         },
-        perform: runAsAction(async (agent, type, x, y, z) => {
-            await skills.placeBlock(agent.bot, type, x, y, z, 'bottom', true);
+        perform: runAsAction(async (agent, type, x, y, z, facing) => {
+            await skills.placeBlock(agent.bot, type, x, y, z, 'bottom', true, facing);
         })
     },
     {
