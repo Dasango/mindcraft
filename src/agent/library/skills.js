@@ -413,6 +413,131 @@ export async function fillBlocks(bot, blockType, x1, y1, z1, x2, y2, z2) {
     return failed.length === 0;
 }
 
+export async function placeBlocks(bot, blocks, replace = false) {
+    let list = blocks;
+    if (typeof list === 'string') {
+        try {
+            list = JSON.parse(list);
+        } catch (err) {
+            log(bot, `placeBlocks: invalid JSON blocks array: ${err.message}`);
+            return false;
+        }
+    }
+    if (!Array.isArray(list) || list.length === 0) {
+        log(bot, 'placeBlocks: blocks must be a non-empty array.');
+        return false;
+    }
+    let placed = 0;
+    let skipped = 0;
+    let failed = 0;
+    const errors = [];
+    for (const entry of list) {
+        if (bot.interrupt_code) break;
+        const x = Math.floor(Number(entry?.x));
+        const y = Math.floor(Number(entry?.y));
+        const z = Math.floor(Number(entry?.z));
+        const blockName = String(entry?.block ?? entry?.type ?? '').trim();
+        const rawFacing = entry?.facing ?? null;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !blockName) {
+            failed++;
+            if (errors.length < 5) errors.push(`invalid entry ${JSON.stringify(entry)}`);
+            continue;
+        }
+        const baseName = blockName.split('[')[0];
+        const stateFacing = blockName.match(/facing=(north|south|east|west)/)?.[1] ?? null;
+        const wantFacing = ['north', 'south', 'east', 'west'].includes(rawFacing) ? rawFacing : stateFacing;
+        const existing = bot.blockAt(Vec3(x, y, z));
+        if (existing && existing.name === baseName) {
+            const curFacing = typeof existing.getProperties === 'function' ? existing.getProperties()?.facing : null;
+            if (!wantFacing || curFacing === wantFacing) {
+                skipped++;
+                continue;
+            }
+        }
+        const isEmpty = !existing || existing.name === 'air' || existing.name === 'cave_air' || existing.name === 'void_air' || existing.name === 'water' || existing.name === 'lava';
+        if (!isEmpty && replace) {
+            const broke = await breakBlockAt(bot, x, y, z);
+            if (bot.interrupt_code) break;
+            if (!broke) {
+                failed++;
+                if (errors.length < 5) errors.push(`(${x},${y},${z}): failed to break ${existing.name}`);
+                continue;
+            }
+        }
+        const ok = await placeBlock(bot, blockName, x, y, z, 'bottom', false, wantFacing);
+        if (ok) {
+            placed++;
+        } else {
+            const after = bot.blockAt(Vec3(x, y, z));
+            const afterFacing = typeof after?.getProperties === 'function' ? after.getProperties()?.facing : null;
+            if (after && after.name === baseName && (!wantFacing || afterFacing === wantFacing)) {
+                skipped++;
+            } else {
+                failed++;
+                if (errors.length < 5) errors.push(`(${x},${y},${z}) ${blockName}`);
+            }
+        }
+    }
+    const parts = [`placeBlocks: placed=${placed} skipped=${skipped} failed=${failed} total=${list.length}`];
+    if (bot.interrupt_code) parts.push('interrupted=true');
+    if (errors.length > 0) parts.push('errors=' + errors.join('; '));
+    log(bot, parts.join(' '));
+    return placed > 0 || (failed === 0 && skipped > 0);
+}
+
+export async function breakBlocks(bot, blocks) {
+    let list = blocks;
+    if (typeof list === 'string') {
+        try {
+            list = JSON.parse(list);
+        } catch (err) {
+            log(bot, `breakBlocks: invalid JSON blocks array: ${err.message}`);
+            return false;
+        }
+    }
+    if (!Array.isArray(list) || list.length === 0) {
+        log(bot, 'breakBlocks: blocks must be a non-empty array.');
+        return false;
+    }
+    let broken = 0;
+    let skipped = 0;
+    let failed = 0;
+    const errors = [];
+    for (const entry of list) {
+        if (bot.interrupt_code) break;
+        const x = Math.floor(Number(Array.isArray(entry) ? entry[0] : entry?.x));
+        const y = Math.floor(Number(Array.isArray(entry) ? entry[1] : entry?.y));
+        const z = Math.floor(Number(Array.isArray(entry) ? entry[2] : entry?.z));
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            failed++;
+            if (errors.length < 5) errors.push(`invalid entry ${JSON.stringify(entry)}`);
+            continue;
+        }
+        const existing = bot.blockAt(Vec3(x, y, z));
+        if (!existing || existing.name === 'air' || existing.name === 'cave_air' || existing.name === 'void_air') {
+            skipped++;
+            continue;
+        }
+        const ok = await breakBlockAt(bot, x, y, z);
+        if (ok) {
+            broken++;
+        } else {
+            const after = bot.blockAt(Vec3(x, y, z));
+            if (!after || after.name === 'air' || after.name === 'cave_air' || after.name === 'void_air') {
+                broken++;
+            } else {
+                failed++;
+                if (errors.length < 5) errors.push(`(${x},${y},${z}) ${existing.name}`);
+            }
+        }
+    }
+    const parts = [`breakBlocks: broken=${broken} skipped=${skipped} failed=${failed} total=${list.length}`];
+    if (bot.interrupt_code) parts.push('interrupted=true');
+    if (errors.length > 0) parts.push('errors=' + errors.join('; '));
+    log(bot, parts.join(' '));
+    return broken > 0 || (failed === 0 && skipped > 0);
+}
+
 /** Opens a furnace, or says why not and returns null. (y1d) */
 async function openFurnaceAt(bot, furnaceBlock) {
     if (!withinReach(bot, furnaceBlock, 5)) {

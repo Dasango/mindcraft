@@ -44,14 +44,14 @@ export class VisionInterpreter {
      * A picture of what the bot sees, for the view in the MindServer page. Starts the camera if it isn't running.
      * @returns {Promise<{frame?: Buffer, status?: string}>} a JPEG frame, or why there is none.
      */
-    async getViewFrame(quality = 0.7) {
+    async getViewFrame(quality = 0.7, aim = null) {
         this.last_view_request = Date.now();
         if (!this.camera && !this.camera_error) this.startCamera();
         const error = this.camera_error ?? this.camera?.error;
         if (error) return { status: `view failed: ${error.message ?? error}` };
         if (!this.camera?.ready) return { status: 'view loading' };
         const q = typeof quality === "number" && quality > 0 && quality <= 1 ? quality : 0.7;
-        return { frame: await this.camera.render(q) };
+        return { frame: await this.camera.render(q, aim) };
     }
 
     /**

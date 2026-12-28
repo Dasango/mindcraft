@@ -154,3 +154,7 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
 
 - Sprint 4 root-cause fix (drowning mode cancelling the escape):
   - `src/agent/modes.js`: the `self_preservation` drowning branch ("I'm running out of air!") no longer interrupts a running `action:goToSurface`; it holds `jump` so the bot keeps swimming up while `goToSurface` brings it out of the water.
+
+- Batch building & screenshot aim upgrade (look_at aiming, placeBlocks, breakBlocks):
+  - `src/agent/mindserver_proxy.js`, `src/agent/vision/vision_interpreter.js`, `src/agent/vision/camera.js`: `capture-view` computes exact eye-to-target `yaw`/`pitch` from `(pos.x, pos.y + (bot.entity.eyeHeight ?? 1.62), pos.z)`, calls `bot.look(aim.yaw, aim.pitch, true)`, and passes `aim` through `getViewFrame` into `camera.render` so `prismarine-viewer` applies those exact angles at capture time.
+  - `src/agent/library/skills.js`, `src/agent/commands/actions.js`: added `placeBlocks(bot, blocks, replace)` and `breakBlocks(bot, blocks)` skills plus `!placeBlocks` and `!breakBlocks` action commands to execute multi-block placement and demolition in one continuous Mineflayer loop with skip/interrupt tracking.

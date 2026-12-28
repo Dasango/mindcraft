@@ -116,6 +116,43 @@ export function registerBuildingTools(ctx: ToolContext): void {
         return ok(res);
     }, 'building');
 
+    register('place_blocks', {
+        description: 'Place a batch of blocks in one continuous Mineflayer loop (skips matching blocks, optionally breaks non-matching solid blocks when replace=true).',
+        inputSchema: {
+            agent: agentParam,
+            blocks: z.array(z.object({
+                x: z.number().int(),
+                y: z.number().int(),
+                z: z.number().int(),
+                block: z.string().min(1),
+                facing: z.enum(['north', 'south', 'east', 'west']).optional(),
+            })).min(1).max(256),
+            replace: z.boolean().optional(),
+            timeout_ms: z.number().int().positive().optional(),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async ({ agent, blocks, replace, timeout_ms }: any) => {
+        const res = await bridge.placeBlocks(agent, blocks, Boolean(replace), timeout_ms);
+        return res.error && !res.ok ? err(res.error) : ok(res);
+    }, 'building');
+
+    register('break_blocks', {
+        description: 'Break a batch of blocks at integer (x,y,z) coordinates in one continuous Mineflayer loop (skips air, auto-equips best tool).',
+        inputSchema: {
+            agent: agentParam,
+            blocks: z.array(z.object({
+                x: z.number().int(),
+                y: z.number().int(),
+                z: z.number().int(),
+            })).min(1).max(256),
+            timeout_ms: z.number().int().positive().optional(),
+        },
+        annotations: { openWorldHint: true, destructiveHint: true },
+    }, async ({ agent, blocks, timeout_ms }: any) => {
+        const res = await bridge.breakBlocks(agent, blocks, timeout_ms);
+        return res.error && !res.ok ? err(res.error) : ok(res);
+    }, 'building');
+
     register('enter_building', {
         description: 'Walk through doors to a walkable air spot near (x,y,z) without digging.',
         inputSchema: {

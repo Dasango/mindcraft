@@ -1012,6 +1012,42 @@ export class MindServerBridge {
         const broken = !digRes.error && (block_after !== null ? (isAir(block_after) || (block_before !== null && block_after !== block_before)) : /Broke \w+ at/i.test(String(digRes.result ?? '')));
         return { broken, pos: [ix, iy, iz], block_before, block_after, output: digRes.result ?? null, error: digRes.error ?? (broken ? null : 'block was not broken') };
     }
+    async placeBlocks(agent_name: any, blocks: any[], replace: boolean = false, timeout_ms?: number) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { ok: false, placed: 0, skipped: 0, failed: 0, total: 0, error: 'No agent. Call start_bot first.' };
+        if (!Array.isArray(blocks) || blocks.length === 0) return { ok: false, placed: 0, skipped: 0, failed: 0, total: 0, error: 'blocks must be a non-empty array.' };
+        const res = await this.runCommand(
+            agent,
+            'placeBlocks',
+            { blocks: JSON.stringify(blocks), replace: Boolean(replace) },
+            timeout_ms === undefined ? {} : { timeout_ms },
+        );
+        const text = String(res.result ?? '');
+        const placed = Number(/placed=(d+)/.exec(text)?.[1] ?? 0);
+        const skipped = Number(/skipped=(d+)/.exec(text)?.[1] ?? 0);
+        const failed = Number(/failed=(d+)/.exec(text)?.[1] ?? 0);
+        const interrupted = /interrupted=true/.test(text);
+        const ok = !res.error && (placed > 0 || (failed === 0 && skipped > 0));
+        return { ok, placed, skipped, failed, total: blocks.length, interrupted, output: res.result ?? null, error: res.error ?? null };
+    }
+    async breakBlocks(agent_name: any, blocks: any[], timeout_ms?: number) {
+        const agent = agent_name ?? this.defaultAgentName();
+        if (!agent) return { ok: false, broken: 0, skipped: 0, failed: 0, total: 0, error: 'No agent. Call start_bot first.' };
+        if (!Array.isArray(blocks) || blocks.length === 0) return { ok: false, broken: 0, skipped: 0, failed: 0, total: 0, error: 'blocks must be a non-empty array.' };
+        const res = await this.runCommand(
+            agent,
+            'breakBlocks',
+            { blocks: JSON.stringify(blocks) },
+            timeout_ms === undefined ? {} : { timeout_ms },
+        );
+        const text = String(res.result ?? '');
+        const broken = Number(/broken=(d+)/.exec(text)?.[1] ?? 0);
+        const skipped = Number(/skipped=(d+)/.exec(text)?.[1] ?? 0);
+        const failed = Number(/failed=(d+)/.exec(text)?.[1] ?? 0);
+        const interrupted = /interrupted=true/.test(text);
+        const ok = !res.error && (broken > 0 || (failed === 0 && skipped > 0));
+        return { ok, broken, skipped, failed, total: blocks.length, interrupted, output: res.result ?? null, error: res.error ?? null };
+    }
     async _probeBlockName(agent: string, bx: number, by: number, bz: number): Promise<string | null> {
         try {
             const r = await this.runCommand(agent, 'blockAt', { x: bx, y: by, z: bz }, { timeout_ms: 4000 });

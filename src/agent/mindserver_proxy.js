@@ -155,28 +155,34 @@ class MindServerProxy {
                 const la = opts?.look_at;
                 const look_coords = Array.isArray(la) && la.length >= 3 ? la
                     : (la && typeof la === 'object' && la.x !== undefined && la.y !== undefined && la.z !== undefined) ? [la.x, la.y, la.z] : null;
+                let aim = null;
                 if (look_coords && bot.entity?.position) {
-                    const p = bot.entity.position.clone().set(Number(look_coords[0]), Number(look_coords[1]), Number(look_coords[2]));
-                    await bot.lookAt(p, true);
-                    await bot.waitForTicks(3);
+                    const pos = bot.entity.position;
+                    const dx = Number(look_coords[0]) - pos.x;
+                    const dy = Number(look_coords[1]) - (pos.y + (bot.entity.eyeHeight ?? 1.62));
+                    const dz = Number(look_coords[2]) - pos.z;
+                    aim = { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) };
                 } else if (typeof opts?.yaw === 'number' && typeof opts?.pitch === 'number') {
-                    await bot.look(opts.yaw, opts.pitch, true);
+                    aim = { yaw: opts.yaw, pitch: opts.pitch };
+                }
+                if (aim) {
+                    await bot.look(aim.yaw, aim.pitch, true);
                     await bot.waitForTicks(3);
                 }
                 const quality = typeof opts?.quality === 'number' ? opts.quality : 0.65;
-                let view = await vision.getViewFrame(quality);
+                let view = await vision.getViewFrame(quality, aim);
                 const deadline = Date.now() + 8000;
                 while (!view?.frame && view?.status === 'view loading' && Date.now() < deadline) {
                     await new Promise(r => setTimeout(r, 250));
-                    view = await vision.getViewFrame(quality);
+                    view = await vision.getViewFrame(quality, aim);
                 }
                 const ent = bot.entity;
                 const cursor = typeof bot.blockAtCursor === 'function' ? bot.blockAtCursor(16) : null;
                 callback?.({
                     ...view,
                     pos: ent?.position ? { x: Math.round(ent.position.x * 100) / 100, y: Math.round(ent.position.y * 100) / 100, z: Math.round(ent.position.z * 100) / 100 } : null,
-                    yaw: typeof ent?.yaw === 'number' ? Math.round(ent.yaw * 1000) / 1000 : null,
-                    pitch: typeof ent?.pitch === 'number' ? Math.round(ent.pitch * 1000) / 1000 : null,
+                    yaw: aim ? Math.round(aim.yaw * 1000) / 1000 : typeof ent?.yaw === 'number' ? Math.round(ent.yaw * 1000) / 1000 : null,
+                    pitch: aim ? Math.round(aim.pitch * 1000) / 1000 : typeof ent?.pitch === 'number' ? Math.round(ent.pitch * 1000) / 1000 : null,
                     looking_at: cursor ? { name: cursor.name, pos: [cursor.position.x, cursor.position.y, cursor.position.z] } : null,
                 });
             } catch (error) {

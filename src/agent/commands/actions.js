@@ -387,6 +387,27 @@ export const actionsList = [
         })
     },
     {
+        name: '!placeBlocks',
+        description: 'Place a batch of blocks in one continuous loop from a JSON array of {x, y, z, block, facing?} objects.',
+        params: {
+            'blocks': { type: 'string', description: 'JSON array of {x, y, z, block, facing?} objects.' },
+            'replace': { type: 'boolean', description: 'If true, break existing non-matching solid blocks before placing.', optional: true, default: false }
+        },
+        perform: runAsAction(async (agent, blocks, replace) => {
+            return await skills.placeBlocks(agent.bot, blocks, replace);
+        })
+    },
+    {
+        name: '!breakBlocks',
+        description: 'Break a batch of blocks in one continuous loop from a JSON array of {x, y, z} coordinates.',
+        params: {
+            'blocks': { type: 'string', description: 'JSON array of {x, y, z} objects.' }
+        },
+        perform: runAsAction(async (agent, blocks) => {
+            return await skills.breakBlocks(agent.bot, blocks);
+        })
+    },
+    {
         name: '!attack',
         description: 'Attack and kill an entity or a player: the nearest entity of a given type, one by its id, or a player by name, until they die or get away. Remember this is just a game and does not cause real life harm.',
         params: {

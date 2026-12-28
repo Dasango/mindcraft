@@ -84,10 +84,15 @@ export class Camera extends EventEmitter {
      * @param {number} quality - JPEG quality, 0 to 1.
      * @returns {Promise<Buffer>} the picture as a JPEG.
      */
-    async render(quality = 1) {
+    async render(quality = 1, aim = null) {
         const center = new Vec3(this.bot.entity.position.x, this.bot.entity.position.y+this.bot.entity.height, this.bot.entity.position.z);
         this.viewer.camera.position.set(center.x, center.y, center.z);
         await this.worldView.updatePosition(center);
+        const aimed = aim && typeof aim.yaw === 'number' && typeof aim.pitch === 'number';
+        if (aimed) {
+            this.bot.entity.yaw = aim.yaw;
+            this.bot.entity.pitch = aim.pitch;
+        }
         this.viewer.setFirstPersonCamera(this.bot.entity.position, this.bot.entity.yaw, this.bot.entity.pitch);
         this.viewer.update();
         this.renderer.render(this.viewer.scene, this.viewer.camera);

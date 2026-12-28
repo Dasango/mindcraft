@@ -23,6 +23,18 @@ export function resolveCommandTimeout(name: string, params: Record<string, unkno
     if (name === 'goTo') {
         return 90000;
     }
+    if (name === 'placeBlocks' || name === 'breakBlocks') {
+        let count = 1;
+        if (Array.isArray(params?.blocks)) {
+            count = Math.max(1, params.blocks.length);
+        } else if (typeof params?.blocks === 'string') {
+            try {
+                const parsed = JSON.parse(params.blocks);
+                if (Array.isArray(parsed)) count = Math.max(1, parsed.length);
+            } catch { }
+        }
+        return Math.min(600000, Math.max(60000, 30000 + count * 4000));
+    }
     return DEFAULT_COMMAND_TIMEOUT_MS;
 }
 
