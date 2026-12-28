@@ -431,8 +431,17 @@ export async function placeBlocks(bot, blocks, replace = false) {
     let skipped = 0;
     let failed = 0;
     const errors = [];
+    const emptyNames = new Set(['air', 'cave_air', 'void_air', 'water', 'lava']);
+    const neighborOffsets = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+    const hasSolidNeighbor = (x, y, z) => {
+        for (const [dx, dy, dz] of neighborOffsets) {
+            const nb = bot.blockAt(Vec3(x + dx, y + dy, z + dz));
+            if (nb && !emptyNames.has(nb.name)) return true;
+        }
+        return false;
+    };
+    let pending = [];
     for (const entry of list) {
-        if (bot.interrupt_code) break;
         const x = Math.floor(Number(entry?.x));
         const y = Math.floor(Number(entry?.y));
         const z = Math.floor(Number(entry?.z));
@@ -446,36 +455,65 @@ export async function placeBlocks(bot, blocks, replace = false) {
         const baseName = blockName.split('[')[0];
         const stateFacing = blockName.match(/facing=(north|south|east|west)/)?.[1] ?? null;
         const wantFacing = ['north', 'south', 'east', 'west'].includes(rawFacing) ? rawFacing : stateFacing;
-        const existing = bot.blockAt(Vec3(x, y, z));
-        if (existing && existing.name === baseName) {
-            const curFacing = typeof existing.getProperties === 'function' ? existing.getProperties()?.facing : null;
-            if (!wantFacing || curFacing === wantFacing) {
-                skipped++;
-                continue;
-            }
+        pending.push({ x, y, z, blockName, baseName, wantFacing });
+    }
+    pending.sort((a, b) => a.y - b.y);
+    for (let pass = 0; pass < 4 && pending.length > 0 && !bot.interrupt_code; pass++) {
+        let passPlaced = 0;
+        const supported = [];
+        const unsupported = [];
+        for (const item of pending) {
+            if (hasSolidNeighbor(item.x, item.y, item.z)) supported.push(item);
+            else unsupported.push(item);
         }
-        const isEmpty = !existing || existing.name === 'air' || existing.name === 'cave_air' || existing.name === 'void_air' || existing.name === 'water' || existing.name === 'lava';
-        if (!isEmpty && replace) {
-            const broke = await breakBlockAt(bot, x, y, z);
+        const ordered = supported.concat(unsupported);
+        const nextPending = [];
+        for (const item of ordered) {
             if (bot.interrupt_code) break;
-            if (!broke) {
-                failed++;
-                if (errors.length < 5) errors.push(`(${x},${y},${z}): failed to break ${existing.name}`);
+            const { x, y, z, blockName, baseName, wantFacing } = item;
+            const existing = bot.blockAt(Vec3(x, y, z));
+            if (existing && existing.name === baseName) {
+                const curFacing = typeof existing.getProperties === 'function' ? existing.getProperties()?.facing : null;
+                if (!wantFacing || curFacing === wantFacing) {
+                    skipped++;
+                    continue;
+                }
+            }
+            if (!hasSolidNeighbor(x, y, z) && pass < 3 && supported.length > 0) {
+                nextPending.push(item);
                 continue;
             }
-        }
-        const ok = await placeBlock(bot, blockName, x, y, z, 'bottom', false, wantFacing);
-        if (ok) {
-            placed++;
-        } else {
-            const after = bot.blockAt(Vec3(x, y, z));
-            const afterFacing = typeof after?.getProperties === 'function' ? after.getProperties()?.facing : null;
-            if (after && after.name === baseName && (!wantFacing || afterFacing === wantFacing)) {
-                skipped++;
-            } else {
-                failed++;
-                if (errors.length < 5) errors.push(`(${x},${y},${z}) ${blockName}`);
+            const isEmpty = !existing || emptyNames.has(existing.name);
+            if (!isEmpty && replace) {
+                const broke = await breakBlockAt(bot, x, y, z);
+                if (bot.interrupt_code) break;
+                if (!broke) {
+                    failed++;
+                    if (errors.length < 5) errors.push(`(${x},${y},${z}): failed to break ${existing.name}`);
+                    continue;
+                }
             }
+            const ok = await placeBlock(bot, blockName, x, y, z, 'bottom', false, wantFacing);
+            if (ok) {
+                placed++;
+                passPlaced++;
+            } else {
+                const after = bot.blockAt(Vec3(x, y, z));
+                const afterFacing = typeof after?.getProperties === 'function' ? after.getProperties()?.facing : null;
+                if (after && after.name === baseName && (!wantFacing || afterFacing === wantFacing)) {
+                    skipped++;
+                } else {
+                    nextPending.push(item);
+                }
+            }
+        }
+        pending = nextPending;
+        if (passPlaced === 0) break;
+    }
+    if (!bot.interrupt_code) {
+        for (const item of pending) {
+            failed++;
+            if (errors.length < 5) errors.push(`(${item.x},${item.y},${item.z}) ${item.blockName}`);
         }
     }
     bot.output = '';
@@ -633,28 +671,29 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
         log(bot, `Took ${left?.count ?? input_item.count} ${mc.getItemName(input_item.type)} that was left in the cold furnace's input.`);
     }
 
-    // fuel the furnace
-    if (!furnace.fuelItem()) {
+    const itemId = mc.getItemId(itemName);
+    const existingInput = input_item && input_item.type === itemId ? input_item.count : 0;
+    const toPutInput = Math.max(0, num - existingInput);
+    const existingFuel = furnace.fuelItem();
+    if (!existingFuel) {
         let fuel = mc.getSmeltingFuel(bot);
         if (!fuel) {
             log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
             return await leave();
         }
         log(bot, `Using ${fuel.name} as fuel.`);
-
         const put_fuel = Math.ceil(num / mc.getFuelSmeltOutput(fuel.name));
-
         if (fuel.count < put_fuel) {
             log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
             return await leave();
         }
         await furnace.putFuel(fuel.type, null, put_fuel);
         log(bot, `Added ${put_fuel} ${mc.getItemName(fuel.type)} to furnace fuel.`);
-        console.log(`Added ${put_fuel} ${mc.getItemName(fuel.type)} to furnace fuel.`)
+        console.log(`Added ${put_fuel} ${mc.getItemName(fuel.type)} to furnace fuel.`);
     }
-    // put the items in the furnace
-    await furnace.putInput(mc.getItemId(itemName), null, num);
-    // wait for the items to smelt
+    if (toPutInput > 0) {
+        await furnace.putInput(itemId, null, toPutInput);
+    }
     let total = 0;
     let smelted_item = null;
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -662,28 +701,40 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
     while (total < num) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (furnace.outputItem()) {
-            smelted_item = await furnace.takeOutput();
-            if (smelted_item) {
-                total += smelted_item.count;
-                last_collected = Date.now();
+            try {
+                const out = await furnace.takeOutput();
+                if (out) {
+                    smelted_item = out;
+                    total += out.count;
+                    last_collected = Date.now();
+                }
+            } catch (err) {
+                break;
             }
         }
         if (Date.now() - last_collected > 11000) {
-            break; // if nothing has been collected in 11 seconds, stop
+            break;
         }
         if (bot.interrupt_code) {
             break;
         }
     }
-    // take all remaining in input/fuel slots
+    if (furnace.outputItem()) {
+        try {
+            const out = await furnace.takeOutput();
+            if (out) {
+                smelted_item = out;
+                total += out.count;
+            }
+        } catch (err) {}
+    }
     if (furnace.inputItem()) {
-        await furnace.takeInput();
+        try { await furnace.takeInput(); } catch (err) {}
     }
     if (furnace.fuelItem()) {
-        await furnace.takeFuel();
+        try { await furnace.takeFuel(); } catch (err) {}
     }
-
-    await bot.closeWindow(furnace);
+    try { await bot.closeWindow(furnace); } catch (err) {}
     await syncInventory(bot);
 
     if (placedFurnace) {
@@ -2155,11 +2206,13 @@ export async function attackEntity(bot, entity, kill=true) {
         // standing by: what keeps the bot from its meal and the drops is something that can hurt it
         if (!world.getNearestEntityWhere(bot, e => mc.isHostile(e) && !mc.isHarmless(e), 10)) {
             if (bot.food <= 17) await eatNow(bot);
-            // (y1b) what it dropped reaches the client a moment after the blow that killed it
-            const fell_at = entity.position.clone();
-            const dropped = () => world.getNearestEntityWhere(bot, e => e.name === 'item' && e.position.distanceTo(fell_at) < 4, 12);
-            for (let i = 0; i < 8 && !dropped() && !bot.interrupt_code; i++) await new Promise(resolve => setTimeout(resolve, 50));
-            await pickupNearbyItems(bot);
+            const fell_at = entity.position ? entity.position.clone() : pos.clone();
+            const dropped = () => world.getNearestEntityWhere(bot, e => e.name === 'item' && e.position.distanceTo(fell_at) < 5, 14);
+            for (let i = 0; i < 9 && !dropped() && !bot.interrupt_code; i++) await new Promise(resolve => setTimeout(resolve, 50));
+            if (!bot.interrupt_code && bot.entity.position.distanceTo(fell_at) > 2) {
+                await goToPosition(bot, fell_at.x, fell_at.y, fell_at.z, 2);
+            }
+            if (!bot.interrupt_code) await pickupNearbyItems(bot);
         }
         return true;
     }

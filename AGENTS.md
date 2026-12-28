@@ -164,3 +164,9 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
   - `src/agent/modes.js`: `cowardice` picks a hostile mob only if it is within 4 blocks or `skills.hasLineOfSight` is true, and ignores mobs farther than 12 blocks while an action is executing. This replaces the old check that required line of sight only when the vertical gap was >= 4.
   - `src/agent/library/skills.js`: `placeBlocks` and `breakBlocks` clear `bot.output` right before logging their final summary line, so per-block chatter cannot push the summary out. The summary still lists at most 5 failure entries.
   - `mcp/src/bridge/mindserver.ts`: `placeBlocks` and `breakBlocks` parsed counts with `(d+)` instead of `(\d+)`, so every count came back 0 and `ok` was false. The patterns now match digits.
+
+- Survival combat/loot, support-aware multi-pass placeBlocks, and resilient smeltItem:
+  - `src/agent/modes.js`: `cowardice` adds a 4 s flee cooldown (`fled_at`) to stop tick-by-tick thrashing at low HP, and yields to `self_defense` when `bot.health > 5`, `skills.hasMeleeWeapon(bot)` is true, and a hostile mob is within 5 blocks with line of sight.
+  - `src/agent/library/skills.js`: `attackEntity` waits up to 450 ms for death drops, walks within 2 blocks of the target's last position if farther away, and then runs `pickupNearbyItems`.
+  - `src/agent/library/skills.js`: `placeBlocks` sorts pending entries bottom-to-top and runs up to 4 support-aware passes prioritizing blocks with a face-adjacent solid neighbor, stopping when a pass places 0 blocks while keeping the cleared-output summary line.
+  - `src/agent/library/skills.js`: `smeltItem` accounts for same-item input already in the furnace before inserting more, collects any finished `outputItem()` after `bot.interrupt_code` breaks the wait loop, and guards cleanup/close calls against interrupted-window errors.
