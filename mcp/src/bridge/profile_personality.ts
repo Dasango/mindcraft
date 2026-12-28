@@ -40,6 +40,60 @@ function parseExamples(raw: unknown): PersonalityExample[] {
     return out.slice(0, 8);
 }
 
+function readPersonalityFile(repoRoot: string, file: string, candidate: string): BotProfilePersonality | null {
+    try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8'));
+        const block = parsed?.mcp_personality ?? parsed?.personality ?? null;
+        if (!block) return null;
+        if (typeof block === 'string') {
+            const style = block.trim();
+            if (!style) return null;
+            return {
+                name: typeof parsed?.name === 'string' ? parsed.name : candidate,
+                source_file: path.relative(repoRoot, file).replace(/\\/g, '/'),
+                style,
+                rules: [],
+                examples: [],
+            };
+        }
+        if (typeof block === 'object') {
+            const style = typeof block.style === 'string' ? block.style.trim() : null;
+            const rules = Array.isArray(block.rules)
+                ? block.rules.filter((r: unknown): r is string => typeof r === 'string' && r.trim().length > 0).map((r: string) => r.trim()).slice(0, 10)
+                : [];
+            const examples = parseExamples(block.examples);
+            if (!style && !rules.length && !examples.length) return null;
+            return {
+                name: typeof parsed?.name === 'string' ? parsed.name : candidate,
+                source_file: path.relative(repoRoot, file).replace(/\\/g, '/'),
+                style,
+                rules,
+                examples,
+            };
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+function findSolePersonalityProfile(repoRoot: string, profilesDir: string): BotProfilePersonality | null {
+    let entries: string[] = [];
+    try {
+        entries = readdirSync(profilesDir).filter((f) => f.toLowerCase().endsWith('.json')).sort();
+    } catch {
+        return null;
+    }
+    let found: BotProfilePersonality | null = null;
+    for (const entry of entries) {
+        const loaded = readPersonalityFile(repoRoot, path.join(profilesDir, entry), entry.replace(/\.json$/i, ''));
+        if (!loaded) continue;
+        if (found) return null;
+        found = loaded;
+    }
+    return found;
+}
+
 export function loadProfilePersonality(repoRoot: string, profileName?: string | null): BotProfilePersonality | null {
     const profilesDir = path.join(repoRoot, 'profiles');
     if (!existsSync(profilesDir)) return null;
@@ -52,40 +106,10 @@ export function loadProfilePersonality(repoRoot: string, profileName?: string | 
     for (const candidate of candidates) {
         const file = findProfileFile(profilesDir, candidate.trim());
         if (!file) continue;
-        try {
-            const parsed = JSON.parse(readFileSync(file, 'utf8'));
-            const block = parsed?.mcp_personality ?? parsed?.personality ?? null;
-            if (!block) continue;
-            if (typeof block === 'string') {
-                const style = block.trim();
-                if (!style) continue;
-                return {
-                    name: typeof parsed?.name === 'string' ? parsed.name : candidate,
-                    source_file: path.relative(repoRoot, file).replace(/\\/g, '/'),
-                    style,
-                    rules: [],
-                    examples: [],
-                };
-            }
-            if (typeof block === 'object') {
-                const style = typeof block.style === 'string' ? block.style.trim() : null;
-                const rules = Array.isArray(block.rules)
-                    ? block.rules.filter((r: unknown): r is string => typeof r === 'string' && r.trim().length > 0).map((r: string) => r.trim()).slice(0, 10)
-                    : [];
-                const examples = parseExamples(block.examples);
-                if (!style && !rules.length && !examples.length) continue;
-                return {
-                    name: typeof parsed?.name === 'string' ? parsed.name : candidate,
-                    source_file: path.relative(repoRoot, file).replace(/\\/g, '/'),
-                    style,
-                    rules,
-                    examples,
-                };
-            }
-        } catch {
-            continue;
-        }
+        const loaded = readPersonalityFile(repoRoot, file, candidate);
+        if (loaded) return loaded;
     }
+    if (candidates.length === 0) return findSolePersonalityProfile(repoRoot, profilesDir);
     return null;
 }
 
