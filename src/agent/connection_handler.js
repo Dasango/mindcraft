@@ -60,11 +60,33 @@ export function parseKickReason(reason) {
         }
     }
     
-    // Fallback: Extract text from JSON
+    const extractReasonText = (val) => {
+        if (val == null) return '';
+        if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return String(val);
+        if (Array.isArray(val)) return val.map(extractReasonText).filter(Boolean).join(' ');
+        if (typeof val === 'object') {
+            if (typeof val.text === 'string' && val.text) return val.text;
+            if (typeof val.translate === 'string' && val.translate) return val.translate;
+            if (val.value !== undefined) {
+                if (typeof val.value === 'string' || typeof val.value === 'number') return String(val.value);
+                if (typeof val.value === 'object' && val.value !== null) {
+                    const nested = extractReasonText(val.value.translate) || extractReasonText(val.value.text) || extractReasonText(val.value.extra) || extractReasonText(val.value);
+                    if (nested) return nested;
+                }
+            }
+            if (val.extra) {
+                const extra = extractReasonText(val.extra);
+                if (extra) return extra;
+            }
+            try { return JSON.stringify(val); } catch (_) { return String(val); }
+        }
+        return String(val);
+    };
     let fallback = raw;
     try {
         const obj = typeof reason === 'string' ? JSON.parse(reason) : reason;
-        fallback = obj.translate || obj.text || (obj.value?.translate) || raw;
+        const extracted = extractReasonText(obj);
+        if (extracted) fallback = extracted;
     } catch (_) {}
     
     return { type: 'other', msg: `Disconnected: ${fallback}`, isFatal: true };

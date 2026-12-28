@@ -2242,7 +2242,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     // how dangerous a block is to take: 0 no liquid gets out, 1 water that has to be walled off or plugged, 2 lava
     // beside it, 3 lava under it, where the drop burns and so can the bot
     const danger = (block) => {
-        const risk = movements.liquidRisk(block);
+        const risk = typeof movements.liquidRisk === 'function' ? movements.liquidRisk(block) : 'none';
         // lava under it is the worst whatever is beside it: liquidRisk looks up and to the sides only, and a
         // crust of obsidian over a lava lake has none there. mined as a dry block, its drop burns and the
         // bot walks into the hole after it
@@ -2589,7 +2589,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 else {
                     await bot.tool.equipForBlock(block);
                     bot.pathfinder.stop();
-                    await bot.collectBlock.landFirst(block);
+                    if (typeof bot.collectBlock?.landFirst === 'function') await bot.collectBlock.landFirst(block);
                     await bot.dig(block, true);
                     if (await plugHole(bot, block.position, plugItem(block.position))) {
                         plugged.add(block.position.toString());
@@ -2809,7 +2809,7 @@ export async function breakBlockAt(bot, x, y, z) {
                 return false;
             }
         }
-        await bot.collectBlock.landFirst();
+        if (typeof bot.collectBlock?.landFirst === 'function') await bot.collectBlock.landFirst();
         await bot.dig(block, true);
         const after = bot.blockAt(Vec3(x, y, z));
         if (after && after.name !== 'air' && after.name !== 'cave_air' && after.name !== 'void_air' && after.name === block.name) {
@@ -3054,25 +3054,42 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     if (dontCheat) {
         const eye_now = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
         const dst_center = target_dest.offset(0.5, 0.5, 0.5);
-        if (eye_now.distanceTo(dst_center) > reach + 0.75) {
+        const face_point = buildOffBlock.position.offset(0.5 + faceVec.x * 0.5, 0.5 + faceVec.y * 0.5, 0.5 + faceVec.z * 0.5);
+        if (eye_now.distanceTo(dst_center) > reach + 0.75 || eye_now.distanceTo(face_point) > reach + 0.75) {
             log(bot, `Cannot place ${blockType} at ${targetBlock.position}: out of reach.`);
             return false;
         }
-        for (const t of [0.18, 0.32, 0.46, 0.60, 0.74, 0.86]) {
-            const sp = new Vec3(
-                Math.floor(eye_now.x + (dst_center.x - eye_now.x) * t),
-                Math.floor(eye_now.y + (dst_center.y - eye_now.y) * t),
-                Math.floor(eye_now.z + (dst_center.z - eye_now.z) * t),
-            );
-            if (sp.equals(target_dest)) continue;
-            const mid = bot.blockAt(sp);
-            if (mid && mid.boundingBox === 'block') {
-                const isSupport = buildOffBlock && sp.equals(buildOffBlock.position);
-                if (!isSupport || target_dest.y >= Math.floor(eye_now.y) + 2) {
-                    log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${mid.name} at ${mid.position}.`);
-                    return false;
-                }
+        const toEye = eye_now.minus(face_point);
+        if (faceVec.x * toEye.x + faceVec.y * toEye.y + faceVec.z * toEye.z < -0.05) {
+            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: target face is occluded behind ${buildOffBlock.name} at ${buildOffBlock.position}.`);
+            return false;
+        }
+        const checkRay = (endPt, allowSupport) => {
+            const dist = eye_now.distanceTo(endPt);
+            const steps = Math.max(10, Math.ceil(dist / 0.18));
+            for (let i = 1; i < steps; i++) {
+                const t = i / steps;
+                const sp = new Vec3(
+                    Math.floor(eye_now.x + (endPt.x - eye_now.x) * t),
+                    Math.floor(eye_now.y + (endPt.y - eye_now.y) * t),
+                    Math.floor(eye_now.z + (endPt.z - eye_now.z) * t),
+                );
+                if (sp.equals(target_dest)) continue;
+                if (allowSupport && buildOffBlock && sp.equals(buildOffBlock.position)) continue;
+                const mid = bot.blockAt(sp);
+                if (mid && mid.boundingBox === 'block') return mid;
             }
+            return null;
+        };
+        const faceHit = checkRay(face_point, false);
+        if (faceHit) {
+            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${faceHit.name} at ${faceHit.position}.`);
+            return false;
+        }
+        const centerHit = checkRay(dst_center, target_dest.y < Math.floor(eye_now.y) + 2);
+        if (centerHit) {
+            log(bot, `Cannot place ${blockType} at ${targetBlock.position}: obstructed by ${centerHit.name} at ${centerHit.position}.`);
+            return false;
         }
     }
 
@@ -4229,6 +4246,8 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     if (no_dig) {
         intactMovements.allow1by1towers = false;
         intactMovements.scafoldingBlocks = [];
+        intactMovements.allowParkour = true;
+        intactMovements.allowSprinting = true;
     }
     // and where that way comes down on farmland, which breaks it and its crop, a way that leaves no trace:
     // nothing dug, nothing placed, no landing on farmland. Such a way is often a long one, round by a gate or
@@ -4241,7 +4260,9 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     traceless.scafoldingBlocks = [];
     traceless.allow1by1towers = false;
     const intact_ms = no_dig ? pathfind_timeout * 2 : pathfind_timeout / 2;
-    const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, intact_ms);
+    const intact = bot.entity.isInWater
+        ? (no_dig ? await searchPath(bot, intactMovements, goal, Math.min(intact_ms, 500)) : null)
+        : await searchPath(bot, intactMovements, goal, intact_ms);
     // (or by one that crosses farmland at all: the search may have put a block down in the field to step on)
     const over_farmland = intact?.status === 'success' && intact.path.some(move => move.trampling ||
         bot.blockAt(new Vec3(move.x, move.y - 1, move.z), false)?.name === 'farmland');
@@ -4250,7 +4271,7 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
         final_movements = traceless;
         log(bot, `Found a path that leaves everything as it is.`);
     }
-    else if (intact?.status === 'success') {
+    else if (intact?.status === 'success' || (no_dig && intact?.status === 'partial' && Array.isArray(intact.path) && intact.path.length > 0)) {
         final_movements = intactMovements;
         log(bot, `Found a path that breaks no blocks.`);
     }
@@ -4739,7 +4760,11 @@ export async function goToPosition(bot, x, y, z, min_distance=2, { no_dig = fals
                     await descend();
                 }
             }
-            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance), { no_dig });
+            const reached = await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance), { no_dig });
+            if (reached === false && no_dig && horizontal() > 20 && !bot.interrupt_code) {
+                await travelInHops(bot, x, z, 16, { no_dig: true });
+                await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance), { no_dig: true });
+            }
         } catch (err) {
             // a far away goal, especially one underground, can be too much for a single path search.
             // cover the distance in shorter hops that only aim for the right x and z, then try for the exact spot again.
@@ -4750,7 +4775,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2, { no_dig = fals
             if (far) {
                 log(bot, `No path all the way there yet (${err.message}), traveling closer in shorter hops.`);
                 try {
-                    await travelInHops(bot, x, z, 16);
+                    await travelInHops(bot, x, z, 16, { no_dig });
                 } catch (hop_err) {
                     if (!deep || bot.interrupt_code) throw hop_err;
                 }
@@ -4778,7 +4803,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2, { no_dig = fals
     }
 }
 
-async function travelInHops(bot, x, z, stop_within) {
+async function travelInHops(bot, x, z, stop_within, { no_dig = false } = {}) {
     /**
      * Walk toward the given x and z in hops of a few dozen blocks, at whatever height the terrain allows.
      * Tries going around when the way straight ahead is blocked. Throws if it stops making progress.
@@ -4796,7 +4821,7 @@ async function travelInHops(bot, x, z, stop_within) {
             const angle = heading + turn * Math.PI / 180;
             const goal = new pf.goals.GoalNearXZ(start.x + Math.cos(angle) * length, start.z + Math.sin(angle) * length, 3);
             try {
-                await goToGoal(bot, goal);
+                await goToGoal(bot, goal, { no_dig });
             } catch (err) {
                 if (bot.interrupt_code) throw err;
             }

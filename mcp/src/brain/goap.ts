@@ -318,8 +318,20 @@ export async function executeGoapPlan(
         return { ok: false, plan, executed_steps: [], final_count: counts[goal.item] ?? 0, error: plan.error };
     }
 
+    const failurePattern = /(?:^|)(error|exception|is not a function|cannot|can't|unable to|failed|could not|don't have|do not have|not enough|missing|no such|interrupted|timed out|0 collected)(?:|$)/i;
+    const detectFailure = (res: any): string | null => {
+        if (!res) return 'Empty command response';
+        if (res.ok === false) return String(res.error ?? res.result ?? 'Command returned ok:false');
+        if (res.error) return String(res.error);
+        const text = typeof res.result === 'string' ? res.result : (typeof res === 'string' ? res : '');
+        if (text && failurePattern.test(text)) return text.slice(0, 240);
+        return null;
+    };
+
+    let currentCounts: Record<string, number> = { ...counts };
     const executed: Array<{ step: GoapStep; ok: boolean; result?: unknown; error?: string }> = [];
     for (const step of plan.steps) {
+        const beforeCount = currentCounts[step.item] ?? 0;
         try {
             let res: any;
             if (step.kind === 'collect') {
@@ -331,25 +343,39 @@ export async function executeGoapPlan(
             } else if (step.kind === 'equip') {
                 res = await bridge.runCommand(agent, 'equip', { item_name: step.item }, { timeout_ms: 15000 });
             }
-            const stepOk = res?.ok !== false && !res?.error;
-            executed.push({ step, ok: stepOk, result: res?.result ?? res, ...(res?.error ? { error: String(res.error) } : {}) });
+            let failReason = detectFailure(res);
+            let stAfter: any = null;
+            if (step.kind === 'collect' || step.kind === 'craft' || step.kind === 'smelt') {
+                stAfter = await bridge.getState(agent, 2500).catch(() => null);
+                if (stAfter?.inventory?.counts) {
+                    currentCounts = { ...stAfter.inventory.counts };
+                    const afterCount = currentCounts[step.item] ?? 0;
+                    if (!failReason && afterCount <= beforeCount) {
+                        failReason = 'Inventory did not increase for ' + step.item + ' (stayed at ' + afterCount + ')';
+                    }
+                }
+            }
+            const stepOk = !failReason;
+            executed.push({ step, ok: stepOk, result: res?.result ?? res, ...(failReason ? { error: failReason } : {}) });
             if (!stepOk) {
-                const stAfter = await bridge.getState(agent, 2500).catch(() => null);
-                const finalCount = stAfter?.inventory?.counts?.[goal.item] ?? 0;
-                return { ok: false, plan, executed_steps: executed, final_count: finalCount, error: String(res?.error ?? 'Step failed: ' + step.kind + ' ' + step.item) };
+                const afterState = stAfter ?? await bridge.getState(agent, 2500).catch(() => null);
+                const finalCount = afterState?.inventory?.counts?.[goal.item] ?? currentCounts[goal.item] ?? 0;
+                return { ok: false, plan, executed_steps: executed, final_count: finalCount, error: failReason ?? ('Step failed: ' + step.kind + ' ' + step.item) };
             }
         } catch (e: any) {
             executed.push({ step, ok: false, error: e?.message ?? String(e) });
-            return { ok: false, plan, executed_steps: executed, final_count: 0, error: e?.message ?? String(e) };
+            return { ok: false, plan, executed_steps: executed, final_count: currentCounts[goal.item] ?? 0, error: e?.message ?? String(e) };
         }
     }
 
     const finalState = await bridge.getState(agent, 2500).catch(() => null);
-    const finalCount = finalState?.inventory?.counts?.[goal.item] ?? 0;
+    const finalCount = finalState?.inventory?.counts?.[goal.item] ?? currentCounts[goal.item] ?? 0;
+    const goalOk = plan.already_satisfied || finalCount >= goal.count;
     return {
-        ok: finalCount >= goal.count || plan.already_satisfied,
+        ok: goalOk,
         plan,
         executed_steps: executed,
         final_count: finalCount,
+        ...(goalOk ? {} : { error: 'Goal ' + goal.item + ' not met: have ' + finalCount + ', needed ' + goal.count }),
     };
 }

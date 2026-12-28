@@ -40,11 +40,11 @@ Outgoing chat passes through `ChatCadenceGuard` (`mcp/src/bridge/human_polish.ts
 | `list_agents` | Static | `core` | List known bots and their in-game status. | Yes (read-only) |
 | `get_state` | Static | `core` | Position, health, hunger, inventory, nearby entities/blocks, `nearest_place`, and current action. | Yes (parallel & in `batch_actions`) |
 | `send_chat` | Static | `core` | Send a public Minecraft chat message via `!say` with cadence/duplicate guard. | Yes (parallel & in `batch_actions`) |
-| `wait_for_chat` | Static | `core` | Wait for player chat or urgent wake events (`hurt`, `bot_died`, `respawn`, `action_finished`, `stalled_idle`). | No (blocking waiter) |
+| `wait_for_chat` | Static | `core` | Wait for player chat (always prioritized first) or urgent wake events (`bot_disconnected`, `bot_restarted`, `bot_died`, `action_finished`, `stalled_idle`). | No (blocking waiter) |
 | `solve_goal` | Static | `core` | System 1 zero-token GOAP prerequisite planner/executor and Behavior Tree status. | Yes (parallel with `send_chat`) |
 | `batch_actions` | Static | `core` | Run multiple actions concurrently in one call (including `send_chat`, any command, `execute_plan`, `save_plan`, `get_state`, `equip_best_weapon`). | Yes (orchestrates parallel calls) |
 | `run_command` | Static | `core` | Universal escape hatch to run any MindCraft command by name with structured params (supports `background: true`). | Yes (parallel with `send_chat`) |
-| `load_skill` | Static | `core` | Load/unload on-demand skill packs (`combat`, `building`, `gathering`, `inventory`, `exploration`, `all`, `core`) with always-visible menu. | Yes |
+| `load_skill` | Static | `core` | Load/unload on-demand skill packs (`combat`, `building`, `gathering`, `inventory`, `exploration`, `all`, `core`) with always-visible menu; defaults to additive `mode: "add"`. | Yes |
 | `goTo` | Dynamic | `core` | Move to coordinates or a target player/location. | Yes (parallel & in `batch_actions`) |
 | `follow` | Dynamic | `core` | Follow a named player. | Yes (parallel & in `batch_actions`) |
 | `stop` | Dynamic | `core` | Stop the bot's current action immediately. | Yes (parallel & in `batch_actions`) |

@@ -4,9 +4,7 @@ import path from 'node:path';
 export const URGENT_LIFECYCLE_EVENTS = new Set([
     'bot_disconnected',
     'bot_restarted',
-    'hurt',
     'bot_died',
-    'respawn',
     'action_finished',
     'stalled_idle',
 ]);
@@ -60,6 +58,23 @@ export class LifecycleEventBuffer {
         const normalized = normalizeLifecycleEventType(type);
         if (!normalized) return null;
         const list = this.events.get(agentKey) ?? [];
+        const c = this.cursor.get(agentKey) ?? 0;
+        const last = list.length > 0 ? list[list.length - 1] : null;
+        const atMs = Date.parse(at);
+        const lastMs = last ? Date.parse(last.at) : NaN;
+        if (
+            last &&
+            last.seq > c &&
+            last.type === normalized &&
+            Number.isFinite(atMs) &&
+            Number.isFinite(lastMs) &&
+            atMs - lastMs >= 0 &&
+            atMs - lastMs < 2500
+        ) {
+            last.detail = detail ?? last.detail;
+            last.at = at;
+            return normalized;
+        }
         list.push({ seq: ++this.seq, type: normalized, agent: agentKey, detail: detail ?? null, at });
         if (list.length > this.maxPerAgent) {
             list.splice(0, list.length - this.maxPerAgent);

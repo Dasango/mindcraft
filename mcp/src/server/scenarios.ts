@@ -175,7 +175,7 @@ export class ScenarioManager {
         input: { skill?: LoadSkillTarget; skills?: SkillName[]; mode?: 'add' | 'replace' | 'unload' },
         notify = true,
     ): ScenarioApplyResult {
-        const mode = input.mode ?? 'replace';
+        const mode = input.mode ?? 'add';
         const single = input.skill;
         const list = input.skills ?? [];
 

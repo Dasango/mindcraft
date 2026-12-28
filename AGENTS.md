@@ -117,3 +117,12 @@ All five phases live inside `mcp/src/` (zero new edits to `src/`, zero new unit 
 3. **Decentralized Multi-Bot + Watchdog + Profile Personality (`mcp/src/bridge/watchdog.ts`, `mcp/src/bridge/profile_personality.ts`)**: Centralized swarm orchestrators removed so each bot runs independently on any MCP harness (Claude Code, Codex, OpenCode) with social/decentralized coordination. Deterministic Mineflayer physical-progress watchdog runs System 1 recovery first and emits `action_finished` / `stalled_idle` wake events to `wait_for_chat`. Casual personality prompts and few-shot examples load from `profiles/<name>.json` at startup.
 4. **Phase 4 — 3D Structural Verifier + CoALA/HDKG/AgenticCache (`mcp/src/perception/structural_verifier.ts`, `mcp/src/memory/hdkg.ts`, `agentic_cache.ts`)**: Live 3D per-layer structural audit (`verify_structure`) plus CoALA-aligned 4-tier memory with Hierarchical Directed Knowledge Graph and procedural plan caching.
 5. **Phase 5 — Language-Agnostic Human Polish (`mcp/src/bridge/human_polish.ts`)**: Natural gaze target selection, subtle idle micro-shifts, cadence jitter helpers, and structural outgoing chat cadence/duplicate suppression guard.
+
+## Minimal `src/` Edits Log (Fork Strategy Option 2)
+
+- `src/agent/library/skills.js`:
+  - Defensive guards around patched `movements.liquidRisk` and `bot.collectBlock?.landFirst` so mining/collecting never throws if `patch-package` was not yet applied.
+  - Tightened `placeBlock` (`dontCheat`) LOS/occlusion check with fine-grained ray stepping to the clicked face on `buildOffBlock` plus back-face dot-product check to block placing through solid walls.
+  - Hardened `goToGoal`, `goToPosition`, and `travelInHops` when `no_dig: true`: enables `canOpenDoors`, `allowParkour`, `allowSprinting`, accepts partial non-destructive paths over long distances, and propagates `no_dig` into `travelInHops` (leaving `door_closing` untouched).
+- `src/agent/connection_handler.js`:
+  - Added recursive `extractReasonText` in `parseKickReason` so Minecraft 1.20.3+ NBT disconnect objects serialize cleanly instead of `[LoginGuard] Disconnected: [object Object]`.

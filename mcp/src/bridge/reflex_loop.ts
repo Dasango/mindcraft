@@ -187,13 +187,17 @@ export class IdleReflexLoop {
         }
     }
 
-    onToolEnd(name: string, args: any = {}) {
+    onToolEnd(name: string, args: any = {}, outcome?: { ok?: boolean; error?: string | null }) {
         if (!this.enabled || this.stopped) return;
         const passive = isPassiveTool(name);
+        const actionName = name === 'run_command' && typeof args?.name === 'string' ? args.name : name;
         for (const n of this.names(args)) {
             const b = this.bot(n);
             if (!passive) b.acting = Math.max(0, b.acting - 1);
             if (!passive) b.lastActive = this.now();
+            if (!passive && this.watchdogEnabled && outcome) {
+                this.watchdog.onActionEnd(n, actionName, outcome, this.bridge.states?.[n]);
+            }
             if (name === 'stop_bot') {
                 this.bots.delete(n);
                 this.watchdog.clear(n);

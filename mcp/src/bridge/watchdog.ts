@@ -49,6 +49,7 @@ interface AgentWatchState {
     idleSince: number | null;
     recoveryAttempted: boolean;
     lastWakeAt: number;
+    lastFailure: { action: string; reason: string; at: number } | null;
 }
 
 const NON_TRACKED_ACTIONS = new Set([
@@ -66,7 +67,19 @@ const NON_TRACKED_ACTIONS = new Set([
     'stop',
     'stop_bot',
     'stop_agent',
+    'moveAway',
+    'wander',
+    'door_closing',
+    'idle',
+    'Idle',
 ]);
+
+function isNonTrackedAction(actionName: string | null | undefined): boolean {
+    if (!actionName) return true;
+    if (NON_TRACKED_ACTIONS.has(actionName)) return true;
+    if (actionName.startsWith('mode:')) return true;
+    return false;
+}
 
 function readPos(state: any): WatchdogPosition | null {
     const p = state?.gameplay?.position;
@@ -131,6 +144,7 @@ export class ActionProgressWatchdog {
                 idleSince: null,
                 recoveryAttempted: false,
                 lastWakeAt: 0,
+                lastFailure: null,
             };
             this.agents.set(agent, s);
         }
@@ -138,7 +152,7 @@ export class ActionProgressWatchdog {
     }
 
     onActionStart(agent: string, actionName: string, state?: any): void {
-        if (NON_TRACKED_ACTIONS.has(actionName)) return;
+        if (isNonTrackedAction(actionName)) return;
         const s = this.ensure(agent);
         const now = this.now();
         s.armed = true;
@@ -147,9 +161,29 @@ export class ActionProgressWatchdog {
         s.lastProgressAt = now;
         s.idleSince = null;
         s.recoveryAttempted = false;
+        s.lastFailure = null;
         if (state) {
             s.lastPos = readPos(state);
             s.lastInvSig = inventorySignature(state);
+        }
+    }
+
+    onActionEnd(agent: string, actionName: string, outcome?: { ok?: boolean; error?: string | null }, state?: any): void {
+        if (isNonTrackedAction(actionName)) return;
+        const s = this.ensure(agent);
+        if (outcome && outcome.ok === false) {
+            const now = this.now();
+            s.armed = true;
+            s.lastActionLabel = actionName;
+            s.lastGoalLabel = s.lastGoalLabel ?? actionName;
+            s.lastFailure = { action: actionName, reason: String(outcome.error ?? 'action_failed'), at: now };
+            s.idleSince = null;
+            s.recoveryAttempted = false;
+            s.lastProgressAt = now;
+            if (state) {
+                s.lastPos = readPos(state);
+                s.lastInvSig = inventorySignature(state);
+            }
         }
     }
 
@@ -190,7 +224,7 @@ export class ActionProgressWatchdog {
         const invSig = inventorySignature(state);
         const stateAction = actionLabelFromState(state);
 
-        if (!isIdle && stateAction && !NON_TRACKED_ACTIONS.has(stateAction)) {
+        if (!isIdle && stateAction && !isNonTrackedAction(stateAction)) {
             if (!s.armed) {
                 s.armed = true;
                 s.lastProgressAt = now;
@@ -236,6 +270,51 @@ export class ActionProgressWatchdog {
         const busy = !isIdle || actingCount > 0 || commandInFlight || jobRunning;
 
         if (!busy && isIdle) {
+            if (s.lastFailure) {
+                const failure = s.lastFailure;
+                if (!s.recoveryAttempted) {
+                    s.recoveryAttempted = true;
+                    s.idleSince = now;
+                    return {
+                        kind: 'recover',
+                        reason: failure.reason,
+                        action: failure.action,
+                        stalledMs: Math.max(0, now - failure.at),
+                        pos,
+                    };
+                }
+                if (s.idleSince === null) {
+                    s.idleSince = now;
+                    return { kind: 'none' };
+                }
+                if (now - s.idleSince >= this.actionEndGraceMs) {
+                    const activeGoal = s.lastGoalLabel ?? failure.action;
+                    const stalledMs = Math.max(0, now - failure.at);
+                    s.armed = false;
+                    s.idleSince = null;
+                    s.recoveryAttempted = false;
+                    s.lastFailure = null;
+                    s.lastWakeAt = now;
+                    return {
+                        kind: 'wake',
+                        signal: {
+                            type: 'stalled_idle',
+                            agent,
+                            at: new Date(now).toISOString(),
+                            detail: {
+                                cause: 'action_failed_stalled',
+                                reason: failure.reason,
+                                action: failure.action,
+                                active_goal: activeGoal,
+                                stalled_ms: stalledMs,
+                                recovery_attempted: true,
+                                pos,
+                            },
+                        },
+                    };
+                }
+                return { kind: 'none' };
+            }
             if (s.idleSince === null) {
                 s.idleSince = now;
                 return { kind: 'none' };

@@ -85,7 +85,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
         inputSchema: {
             skill: loadSkillTargetEnum.optional().describe('Single skill pack to load (combat|building|gathering|inventory|exploration|all|core).'),
             skills: z.array(skillEnum).optional().describe('Multiple skill packs to load together.'),
-            mode: z.enum(['replace', 'add', 'unload']).optional().describe('replace (default) swaps active skills, add stacks on top, unload removes them.'),
+            mode: z.enum(['replace', 'add', 'unload']).optional().describe('add (default) stacks on top, replace swaps active skills, unload removes them.'),
         },
         annotations: {},
     }, async ({ skill, skills, mode }: any) => {

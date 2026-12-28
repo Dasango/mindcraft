@@ -45,10 +45,19 @@ export function createServer(bridge: any, { brain = null, reflex = null }: any =
     const track = (name: string, handler: any) => async (args: any) => {
         if (!reflex) return handler(args);
         try { reflex.onToolStart(name, args ?? {}); } catch { }
+        let outcome: { ok: boolean; error?: string | null } = { ok: true };
         try {
-            return await handler(args);
+            const res = await handler(args);
+            const sc = res?.structuredContent;
+            if (res?.isError === true || sc?.ok === false || (typeof sc?.error === 'string' && sc.error.length > 0)) {
+                outcome = { ok: false, error: String(sc?.error ?? res?.content?.[0]?.text ?? 'tool_failed') };
+            }
+            return res;
+        } catch (err: any) {
+            outcome = { ok: false, error: err?.message ?? String(err) };
+            throw err;
         } finally {
-            try { reflex.onToolEnd(name, args ?? {}); } catch { }
+            try { reflex.onToolEnd(name, args ?? {}, outcome); } catch { }
         }
     };
 

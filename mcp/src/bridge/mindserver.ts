@@ -774,13 +774,19 @@ export class MindServerBridge {
         this._pollSpawnLog();
         const initialTarget = agent_name ?? this.defaultAgentName();
         let found = pick();
-        while (!found.length && !this._hasPendingUrgentEvents(initialTarget) && Date.now() < deadline) {
-            await new Promise((resolve: any) => {
-                const t = setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now())));
-                this._chat_waiters.push(() => { clearTimeout(t); resolve(); });
-            });
-            this._pollSpawnLog();
-            found = pick();
+        if (!found.length) {
+            while (!found.length && !this._hasPendingUrgentEvents(initialTarget) && Date.now() < deadline) {
+                await new Promise((resolve: any) => {
+                    const t = setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now())));
+                    this._chat_waiters.push(() => { clearTimeout(t); resolve(); });
+                });
+                this._pollSpawnLog();
+                found = pick();
+            }
+            if (!found.length) {
+                this._pollSpawnLog();
+                found = pick();
+            }
         }
         for (const i of found)
             i.read = true;
@@ -1802,6 +1808,21 @@ export class MindServerBridge {
             try {
                 await this.connect(2000);
                 if (this._agentInGame(username)) {
+                    const settleDeadline = Date.now() + 1200;
+                    while (Date.now() < settleDeadline) {
+                        if (child.exitCode !== null)
+                            return { status: 'error', error: `The bot process exited right after joining (code ${child.exitCode}).\nLast output:\n${this._readLogTail()}` };
+                        const postFatal = this._fatalSpawnError(host, port);
+                        if (postFatal) {
+                            this._killChildTree(child);
+                            if (this.child === child)
+                                this.child = null;
+                            return { status: 'error', error: postFatal };
+                        }
+                        if (!this._agentInGame(username))
+                            return { status: 'error', error: `${username} disconnected immediately after joining.\nLast output:\n${this._readLogTail()}` };
+                        await sleep(200);
+                    }
                     try {
                         this.store?.addEvent(username, 'started', { reused: false });
                     }
