@@ -1,7 +1,7 @@
 import { io } from 'socket.io-client';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
-import { getCommandSpec, buildCommand } from './commands/index.js';
+import { getCommandSpec, buildCommand, isAction } from './commands/index.js';
 
 // agent's individual connection to the mindserver
 // always connect to localhost
@@ -102,8 +102,29 @@ class MindServerProxy {
         this.socket.on('run-command', async (from, command, callback) => {
             try {
                 const built = buildCommand(command?.name, command?.params);
+                if (this.agent?.actions) this.agent.actions.lastActionStatus = null;
                 const result = await this.agent.runUserCommand(from, built);
-                callback({ result: result ?? null, error: built.error ?? null });
+                if (built.error) {
+                    callback({ result: result ?? null, error: built.error });
+                    return;
+                }
+                const status = this.agent?.actions?.lastActionStatus;
+                if (status && !status.success) {
+                    const detail = String(status.output || result || '').trim();
+                    const reason = status.timedout ? 'Action timed out' : status.interrupted ? 'Action interrupted' : 'Action failed';
+                    callback({
+                        result: result ?? (detail || null),
+                        error: detail ? `${reason}: ${detail}` : reason,
+                        interrupted: status.interrupted,
+                        timedout: status.timedout,
+                    });
+                    return;
+                }
+                if (result == null && built.commandName && isAction(built.commandName)) {
+                    callback({ result: null, error: 'Action interrupted' });
+                    return;
+                }
+                callback({ result: result ?? null, error: null });
             } catch (error) {
                 callback({ error: error.message });
             }

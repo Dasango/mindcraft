@@ -14,10 +14,20 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             actionLabel = actionObj.name.substring(1); // Remove the ! prefix
         }
 
+        let actionResult;
         const actionFnWithAgent = async () => {
-            await actionFn(agent, ...args);
+            actionResult = await actionFn(agent, ...args);
         };
         const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume });
+        const failed = !code_return.success || code_return.interrupted || code_return.timedout || actionResult === false;
+        agent.actions.lastActionStatus = {
+            label: actionLabel,
+            success: !failed,
+            interrupted: Boolean(code_return.interrupted),
+            timedout: Boolean(code_return.timedout),
+            returnedFalse: actionResult === false,
+            output: code_return.output || code_return.message || '',
+        };
         if (code_return.interrupted && !code_return.timedout)
             return;
         return code_return.message;
@@ -294,7 +304,7 @@ export const actionsList = [
             'num': { type: 'int', description: 'The number of blocks to collect.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, type, num) => {
-            await skills.collectBlock(agent.bot, type, num);
+            return await skills.collectBlock(agent.bot, type, num);
         }, false, 10) // 10 minute timeout
     },
     {
@@ -355,7 +365,7 @@ export const actionsList = [
             'facing': { type: 'string', description: 'Optional direction the block should face (north, south, east, west), for stairs and other directional blocks.', optional: true, default: null }
         },
         perform: runAsAction(async (agent, type, x, y, z, facing) => {
-            await skills.placeBlock(agent.bot, type, x, y, z, 'bottom', true, facing);
+            return await skills.placeBlock(agent.bot, type, x, y, z, 'bottom', true, facing);
         })
     },
     {
@@ -573,7 +583,7 @@ export const actionsList = [
         description: 'Moves the bot to the highest block above it (usually the surface).',
         params: {},
         perform: runAsAction(async (agent) => {
-            await skills.goToSurface(agent.bot);
+            return await skills.goToSurface(agent.bot);
         })
     },
     {

@@ -124,7 +124,8 @@ export const combat = {
             await strike(bot, cube);
         }
 
-        const near_creeper = world.getNearestEntityWhere(bot, entity => entity.name === 'creeper', 6);
+        const reachable = (entity) => Math.abs(entity.position.y - bot.entity.position.y) < 4 || skills.hasLineOfSight(bot, entity);
+        const near_creeper = world.getNearestEntityWhere(bot, entity => entity.name === 'creeper' && reachable(entity), 6);
         // a blaze shoots from far further than 16, from a platform there is no way to. An idle bot that has just
         // been hit looks that far for what did it, and gets out of its sight (with a bow it was shot at above)
         const near_archer = skills.archerInSight(bot, 16);
@@ -136,7 +137,7 @@ export const combat = {
         // bot stands is a decision, and the model's. (y2e had an idle, armed bot go to what was within 24: it left
         // a house by its open door, and dug out of a shelter, to fight what could not reach it.)
         const seek = 8;
-        const enemy = near_creeper ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && !skills.aloft(bot, entity) && !skills.farCube(bot, entity) && entity.name !== 'phantom'
+        const enemy = near_creeper ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && reachable(entity) && !skills.aloft(bot, entity) && !skills.farCube(bot, entity) && entity.name !== 'phantom'
             && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 8), seek) ?? archer_vis;
         if (!enemy) return null;
         // (from m5c) walled in, nothing reaches the bot. without a weapon, or hurt, it does not break out to fight

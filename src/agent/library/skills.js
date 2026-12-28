@@ -1328,6 +1328,13 @@ function archerSees(bot, archer, spot) {
     return clearLine(bot, eye, spot.offset(0, 1.5, 0)) || clearLine(bot, eye, spot.offset(0, 0.4, 0));
 }
 
+export function hasLineOfSight(bot, entity) {
+    if (!bot?.entity?.position || !entity?.position) return false;
+    const eye = bot.entity.position.offset(0, 1.62, 0);
+    const targetEye = entity.position.offset(0, (entity.height ?? 1.8) * 0.85, 0);
+    return clearLine(bot, eye, targetEye) || clearLine(bot, eye, entity.position.offset(0, 0.4, 0));
+}
+
 /** The nearest mob that shoots and has a line to the bot within the range, or null. except: one to leave out. */
 export function archerInSight(bot, range = 16, except = null) {
     const me = bot.entity.position;
@@ -4399,7 +4406,23 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     try {
         for (let attempt = 0; ; attempt++) {
             try {
-                await bot.pathfinder.goto(goal);
+                await new Promise((resolve, reject) => {
+                    let settled = false;
+                    const check = setInterval(() => {
+                        if (bot.interrupt_code && !settled) {
+                            settled = true;
+                            clearInterval(check);
+                            try { bot.pathfinder.setGoal(null); } catch {}
+                            try { bot.pathfinder.stop(); } catch {}
+                            try { bot.stopDigging(); } catch {}
+                            reject(new Error('Interrupted'));
+                        }
+                    }, 100);
+                    bot.pathfinder.goto(goal).then(
+                        (v) => { if (!settled) { settled = true; clearInterval(check); resolve(v); } },
+                        (e) => { if (!settled) { settled = true; clearInterval(check); reject(e); } }
+                    );
+                });
                 return true;
             } catch (err) {
                 // goto gives up as soon as no full path is found, but leaves the pathfinder walking the best path it has.
@@ -6818,7 +6841,19 @@ export async function goToSurface(bot) {
         const now = bot.entity.position;
         success = now.y >= spot.y - 0.5;
     }
-    log(bot, success ? `Reached the surface at y=${bot.entity.position.floored().y}.` : `Could not reach the surface at ${spot}.`);
+    const hasSkyAbove = (p) => {
+        const bx = Math.floor(p.x);
+        const bz = Math.floor(p.z);
+        for (let y = Math.floor(p.y) + 2; y <= 319; y++) {
+            const b = bot.blockAt(new Vec3(bx, y, bz));
+            if (b && b.boundingBox === 'block' && !b.name.includes('leaves')) return false;
+        }
+        return true;
+    };
+    const finalPos = bot.entity.position;
+    const skyClear = hasSkyAbove(finalPos);
+    success = !bot.interrupt_code && finalPos.y >= spot.y - 1 && skyClear;
+    log(bot, success ? `Reached the surface at y=${finalPos.floored().y}.` : `Could not reach the surface at ${spot} (at y=${finalPos.floored().y}, sky=${skyClear}).`);
     return success;
 }
 

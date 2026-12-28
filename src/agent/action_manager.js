@@ -47,6 +47,7 @@ export class ActionManager {
         this.resume_name = '';
         this.last_action_time = 0;
         this.recent_action_counter = 0;
+        this.lastActionStatus = null;
     }
 
     async resumeAction(actionFn, timeout) {
@@ -69,8 +70,14 @@ export class ActionManager {
             this.agent.cleanKill('Code execution refused stop after 10 seconds. Killing process.');
         }, 10000);
         try {
+            try { this.agent.bot?.pathfinder?.setGoal?.(null); } catch {}
+            try { this.agent.bot?.pathfinder?.stop?.(); } catch {}
+            try { this.agent.bot?.stopDigging?.(); } catch {}
             while (this.executing) {
                 this.agent.requestInterrupt();
+                try { this.agent.bot?.pathfinder?.setGoal?.(null); } catch {}
+                try { this.agent.bot?.pathfinder?.stop?.(); } catch {}
+                try { this.agent.bot?.stopDigging?.(); } catch {}
                 console.log('waiting for code to finish executing...');
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
@@ -189,18 +196,17 @@ export class ActionManager {
             clearTimeout(TIMEOUT);
 
             // get bot activity summary
+            const rawOutput = this.agent.bot.output ? summarizeOutput(this.agent.bot.output) : '';
             let output = this.getBotOutputSummary();
             let interrupted = this.agent.bot.interrupt_code;
             let timedout = this.timedout;
             this.agent.clearBotLogs();
 
-            // if not interrupted and not generating, emit idle event
             if (!interrupted) {
                 this.agent.bot.emit('idle');
             }
 
-            // return action status report
-            return { success: true, message: output, interrupted, timedout };
+            return { success: true, message: output, output: rawOutput, interrupted, timedout };
         } catch (err) {
             this.executing = false;
             this.agent.bot.modes?.unPauseAll();
@@ -225,7 +231,7 @@ export class ActionManager {
             if (!interrupted) {
                 this.agent.bot.emit('idle');
             }
-            return { success: false, message, interrupted, timedout: false };
+            return { success: false, message, output: message, interrupted, timedout: false };
         }
     }
 

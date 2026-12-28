@@ -368,6 +368,11 @@ export class MindServerBridge {
         let res: any;
         try {
             res = await this._emitAck('run-command', effectiveTimeout, agent, { from: 'MCP', name, params: params ?? {} });
+            if (typeof res?.error === 'string' && /timed?\s*out/i.test(res.error) && name !== 'stop') {
+                try {
+                    await this._emitAck('run-command', 2000, agent, { from: 'MCP', name: 'stop', params: {} });
+                } catch { }
+            }
         }
         finally {
             if (!_reflex) {
@@ -377,6 +382,11 @@ export class MindServerBridge {
         }
         let outResult: any = res?.result ?? null;
         let outError: any = res?.error ?? null;
+        if (!outError && (res?.interrupted || res?.timedout)) {
+            const detail = typeof outResult === 'string' ? outResult.trim() : '';
+            const reason = res?.timedout ? 'Action timed out' : 'Action interrupted';
+            outError = detail ? `${reason}: ${detail}` : reason;
+        }
         if (name === 'craftRecipe' && !outError && craftBefore && !craftBefore.error && craftBefore.counts) {
             try {
                 const after = await this._inventoryCounts(agent);
