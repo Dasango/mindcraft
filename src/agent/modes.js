@@ -262,7 +262,7 @@ const modes_list = [
                 this.fled_at = Date.now();
                 say(agent, `Aaa! A ${enemy.name.replace("_", " ")}!`);
                 execute(this, agent, async () => {
-                    await skills.avoidEnemies(agent.bot, 24);
+                    await skills.avoidEnemies(agent.bot, 12);
                 });
             }
         }

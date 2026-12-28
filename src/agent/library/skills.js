@@ -2578,6 +2578,14 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         const distance = (block) => block.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position);
         blocks = blocks.map(block => ({ block, danger: isLiquid ? 0 : danger(block), distance: distance(block) }))
             .sort((a, b) => a.danger - b.danger || a.distance - b.distance).map(entry => entry.block);
+        if (!isLiquid && blocks.length > 1) {
+            const safer = blocks.filter(block => (block.skyLight ?? 0) > 0 || (block.light ?? 0) >= 7);
+            if (safer.length > 0) blocks = safer;
+            else {
+                const near = blocks.filter(block => Math.abs(block.position.y - bot.entity.position.y) <= 6);
+                if (near.length > 0) blocks = near;
+            }
+        }
 
         if (blocks.length === 0 && failed_before.size > 0) {
             // nothing is left but what failed before: try them once more before giving up. not the ones
@@ -6245,8 +6253,10 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
      * @example
      * await skills.avoidEnemies(bot, 8);
      **/
-    bot.modes.pause('self_preservation'); // prevents damage-on-low-health from interrupting the bot
+    bot.modes.pause('self_preservation');
     const start = Date.now();
+    if (!bot.flee_chain || start - bot.flee_chain.at > 20000) bot.flee_chain = { at: start, pos: bot.entity.position.clone() };
+    else bot.flee_chain.at = start;
     // running is over open ground only: digging or building a way out takes longer than the enemy needs to arrive
     const movements = new pf.Movements(bot);
     movements.canDig = false;
@@ -6262,6 +6272,12 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
         while (enemy) {
             const now = Date.now();
             if (bot.interrupt_code) break;
+            if (bot.flee_chain && bot.entity.position.distanceTo(bot.flee_chain.pos) >= 16) {
+                stop();
+                lowerShield();
+                log(bot, 'Stopped fleeing, ' + Math.round(bot.entity.position.distanceTo(bot.flee_chain.pos)) + ' from where the retreat began.');
+                return true;
+            }
             if (max_seconds > 0 && now - start > max_seconds * 1000) {
                 stop();
                 lowerShield();

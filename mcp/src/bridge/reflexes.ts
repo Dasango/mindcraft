@@ -6,7 +6,7 @@ export async function findSafeFleeTarget(
     agent: string,
     botPos: { x: number; y: number; z: number },
     threatPos: { x: number; y: number; z: number },
-    distance = 16,
+    distance = 10,
 ): Promise<{ x: number; y: number; z: number }> {
     let target = fleeTarget(botPos, threatPos, distance);
     const dx0 = target.x - botPos.x;
@@ -146,6 +146,9 @@ export function reactToGameHurt(bridge: any, name: any, gev: any): void {
         })().catch(() => { });
         return;
     }
+    const counts = state?.inventory?.counts ?? {};
+    const armed = Object.keys(counts).some((n) => counts[n] > 0 && (n.includes('sword') || (n.includes('axe') && !n.includes('pickaxe'))));
+    if (armed && health !== null && health > 5) return;
     if (!threatAbove && from && pos && ((health !== null && health <= 8) || times.length >= 2)) {
         (bridge._cover_last ??= {})[name] = now;
         void (async () => {

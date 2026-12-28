@@ -184,7 +184,7 @@ export const combat = {
         if (stand) combat.cornered_until = Math.max(combat.cornered_until, now + 10000);
         const go_on = travelling && !slow_ahead && (bot.health >= skills.RETREAT_HEALTH ? under_fire && (covered > 3.5 || now - combat.action_since < 2500 || unreachable_archer) // (the walk may have only just begun)
             : exposed);
-        const close_armed = bot.health > 5 && skills.hasMeleeWeapon(bot) && bot.entity.position.distanceTo(enemy.position) <= 5 && skills.hasLineOfSight(bot, enemy);
+        const close_armed = bot.health > 5 && skills.hasMeleeWeapon(bot) && enemy.name !== 'creeper' && bot.entity.position.distanceTo(enemy.position) <= 6 && skills.hasLineOfSight(bot, enemy);
         const flee_cooling = now - (combat.fled_at ?? 0) < 4000;
         const retreat = flees && clear && !close_armed && !flee_cooling && (outmatched || (unreachable_archer && !go_on) || (bot.health < skills.RETREAT_HEALTH && now > combat.cornered_until && !go_on));
         // with a shield, a creeper is never passed by: a hit in passing only lights it, and walking on leaves the
@@ -194,7 +194,7 @@ export const combat = {
         const creeper = !!near_creeper && (has_shield || bot.entity.position.distanceTo(near_creeper.position) < 5 || (near_creeper.metadata?.[16] ?? -1) > 0);
         // a bot that is busy and getting somewhere keeps going for walkers, hitting in passing;
         // but under active arrow fire or near a creeper it responds immediately before dropping to critical health
-        if (!creeper && (!under_fire || go_on) && !retreat && !stand && !agent.isIdle() && (go_on || moving || !hurt || now - combat.action_since < 2000)) {
+        if (!creeper && !close_armed && (!under_fire || go_on) && !retreat && !stand && !agent.isIdle() && (go_on || moving || !hurt || now - combat.action_since < 2000)) {
             if (enemy.name !== 'creeper' && now - combat.strike_at >= 600 && bot.entity.position.distanceTo(enemy.position) < 3.2) {
                 combat.strike_at = now;
                 await strike(bot, enemy);
@@ -210,10 +210,20 @@ export const combat = {
                 : `No way to get to the ${enemy.name} that is shooting at me, getting out of its sight!`;
             return { owner: 'self_preservation', message: why, run: async () => {
                 combat.fled_at = Date.now();
-                const escaped = await skills.avoidEnemies(agent.bot, enemy === far_shooter ? 44 : 24, outmatched && agent.isIdle() ? 30 : 15);
+                const escaped = await skills.avoidEnemies(agent.bot, enemy === far_shooter ? 16 : 12, outmatched && agent.isIdle() ? 30 : 15);
                 // with nowhere to run, fighting is all that is left. not for a bot with nothing to fight with:
                 // it goes on keeping out of sight and out of reach
                 if (!escaped && !outmatched && !unreachable_archer) combat.cornered_until = Date.now() + 30000;
+            } };
+        }
+        if (close_armed && !creeper) {
+            return { owner: defends ? 'self_defense' : 'aggression', message: 'Fighting ' + enemy.name + '!', run: async () => {
+                const weapon = skills.bestWeapon(bot, false);
+                if (weapon && bot.heldItem?.type !== weapon.type) {
+                    try { await bot.equip(weapon, 'hand'); } catch (err) { }
+                }
+                await skills.defendSelf(agent.bot, 8, 5);
+                combat.action = null;
             } };
         }
         if (!goes) {
@@ -234,7 +244,7 @@ export const combat = {
             const cornered = Date.now() <= combat.cornered_until;
             return { owner: 'aggression', message: `Fighting ${enemy.name}!`, run: async () => {
                 // (y2e) as far as the one there is a way to, and no further: the next is looked at when this is done
-                await skills.defendSelf(agent.bot, Math.max(8, Math.min(seek, Math.ceil(bot.entity.position.distanceTo(enemy.position)) + 1)), cornered ? 0 : skills.RETREAT_HEALTH);
+                await skills.defendSelf(agent.bot, Math.max(8, Math.min(seek, Math.ceil(bot.entity.position.distanceTo(enemy.position)) + 1)), cornered ? 0 : (bot.health > 5 && skills.hasMeleeWeapon(bot) ? 5 : skills.RETREAT_HEALTH));
                 combat.action = null; // whatever runs next is new, even the same action given again
             } };
         }
