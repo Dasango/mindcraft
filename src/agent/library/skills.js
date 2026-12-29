@@ -4610,6 +4610,72 @@ async function nudgeToWalkableNeighbor(bot) {
     return bot.entity.position.distanceTo(from) > 0.15;
 }
 
+const CHEAP_SCAFFOLD_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'coarse_dirt', 'rooted_dirt', 'stone', 'andesite', 'diorite', 'granite', 'tuff', 'deepslate'];
+const FORBIDDEN_SCAFFOLD_BLOCKS = new Set(['sand', 'red_sand', 'gravel', 'glass']);
+
+function configurePathfinderScaffolding(bot, movements) {
+    if (!movements || !Array.isArray(movements.scafoldingBlocks) || movements.scafoldingBlocks.length === 0) return;
+    const itemsById = bot.registry?.items || {};
+    const itemsByName = bot.registry?.itemsByName || {};
+    const cheapSet = new Set(CHEAP_SCAFFOLD_BLOCKS);
+    const hasCheap = bot.inventory.items().some(item => item && item.count > 0 && cheapSet.has(item.name));
+    if (hasCheap) {
+        const cheapIds = CHEAP_SCAFFOLD_BLOCKS.map(name => itemsByName[name]?.id).filter(id => id !== undefined);
+        if (cheapIds.length > 0) {
+            movements.scafoldingBlocks = cheapIds;
+            return;
+        }
+    }
+    movements.scafoldingBlocks = movements.scafoldingBlocks.filter(id => {
+        const name = itemsById[id]?.name;
+        return !name || !FORBIDDEN_SCAFFOLD_BLOCKS.has(name);
+    });
+}
+
+function isSafeScaffoldRemoval(bot, pos) {
+    const feet = bot.entity.position;
+    const dx = Math.abs(feet.x - (pos.x + 0.5));
+    const dz = Math.abs(feet.z - (pos.z + 0.5));
+    const footY = Math.floor(feet.y);
+    if (dx < 0.85 && dz < 0.85 && pos.y <= footY && pos.y >= footY - 1) return false;
+    if (dx < 1.15 && dz < 1.15 && pos.y === footY - 1) {
+        const bx = Math.floor(feet.x);
+        const bz = Math.floor(feet.z);
+        let solidBelow = false;
+        for (let dy = 1; dy <= 3; dy++) {
+            const cy = footY - dy;
+            if (bx === pos.x && cy === pos.y && bz === pos.z) continue;
+            const b = bot.blockAt(new Vec3(bx, cy, bz));
+            if (b && b.boundingBox === 'block') {
+                solidBelow = true;
+                break;
+            }
+        }
+        if (!solidBelow) return false;
+    }
+    return true;
+}
+
+async function cleanupPathfinderScaffolds(bot, placedEntries) {
+    if (!placedEntries || placedEntries.length === 0) return;
+    const ordered = [...placedEntries].sort((a, b) => (b.pos.y - a.pos.y) || (b.order - a.order));
+    let removed = 0;
+    for (const entry of ordered) {
+        if (bot.interrupt_code) break;
+        const blk = bot.blockAt(entry.pos);
+        if (!blk || blk.name === 'air' || blk.name === 'cave_air' || blk.name === 'void_air') continue;
+        if (entry.name && blk.name !== entry.name) continue;
+        if (bot.entity.position.distanceTo(entry.pos.offset(0.5, 0.5, 0.5)) > 4.5) continue;
+        if (!isSafeScaffoldRemoval(bot, entry.pos)) continue;
+        if (!bot.canDigBlock(blk)) continue;
+        try {
+            await bot.dig(blk, true);
+            removed++;
+        } catch {}
+    }
+    if (removed > 0) log(bot, `Cleaned up ${removed} pathfinder scaffold block${removed === 1 ? '' : 's'}.`);
+}
+
 export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
@@ -4634,9 +4700,11 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     nonDestructiveMovements.placeCost = 2;
     nonDestructiveMovements.digCost = 10;
     nonDestructiveMovements.canOpenDoors = true;
+    configurePathfinderScaffolding(bot, nonDestructiveMovements);
 
     const destructiveMovements = new pf.Movements(bot);
     destructiveMovements.canOpenDoors = true;
+    configurePathfinderScaffolding(bot, destructiveMovements);
     // the blocks a search wanted to dig and could not, for want of a tool, and how often: said when no path is found
     const no_tool = new Map();
 
@@ -4673,6 +4741,9 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
         intactMovements.scafoldingBlocks = [];
         intactMovements.allowParkour = true;
         intactMovements.allowSprinting = true;
+    }
+    else {
+        configurePathfinderScaffolding(bot, intactMovements);
     }
     // and where that way comes down on farmland, which breaks it and its crop, a way that leaves no trace:
     // nothing dug, nothing placed, no landing on farmland. Such a way is often a long one, round by a gate or
@@ -4786,6 +4857,28 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
 
     prof_t1 = Date.now();
     bot.pathfinder.setMovements(final_movements);
+    const placedScaffolds = new Map();
+    let scaffoldOrder = 0;
+    let origPlaceBlock = null;
+    const trackScaffolds = !no_dig && Array.isArray(final_movements.scafoldingBlocks) && final_movements.scafoldingBlocks.length > 0 && typeof bot.placeBlock === 'function';
+    if (trackScaffolds) {
+        origPlaceBlock = bot.placeBlock;
+        const boundPlaceBlock = origPlaceBlock.bind(bot);
+        bot.placeBlock = async (refBlock, faceVector, ...rest) => {
+            const targetPos = refBlock && faceVector ? refBlock.position.plus(faceVector).floored() : null;
+            const prevBlock = targetPos ? bot.blockAt(targetPos) : null;
+            const wasReplaceable = !prevBlock || prevBlock.name === 'air' || prevBlock.name === 'cave_air' || prevBlock.name === 'void_air' || prevBlock.name === 'water' || prevBlock.name === 'lava';
+            const res = await boundPlaceBlock(refBlock, faceVector, ...rest);
+            if (targetPos && wasReplaceable) {
+                const key = `${targetPos.x},${targetPos.y},${targetPos.z}`;
+                if (!placedScaffolds.has(key)) {
+                    const after = bot.blockAt(targetPos);
+                    placedScaffolds.set(key, { pos: targetPos.clone(), name: after?.name || null, order: scaffoldOrder++ });
+                }
+            }
+            return res;
+        };
+    }
     const remaining = () => goal.heuristic(bot.entity.position.floored());
     let closest = remaining();
     let swam_to_shore = false;
@@ -4810,6 +4903,10 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
                         (e) => { if (!settled) { settled = true; clearInterval(check); reject(e); } }
                     );
                 });
+                if (origPlaceBlock && bot.placeBlock !== origPlaceBlock) bot.placeBlock = origPlaceBlock;
+                if (placedScaffolds.size > 0 && !bot.interrupt_code) {
+                    await cleanupPathfinderScaffolds(bot, [...placedScaffolds.values()]);
+                }
                 return true;
             } catch (err) {
                 // goto gives up as soon as no full path is found, but leaves the pathfinder walking the best path it has.
@@ -4857,6 +4954,7 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
         // we need to catch so we can clean up, then rethrow the error
         throw stuck_error ?? err;
     } finally {
+        if (origPlaceBlock && bot.placeBlock !== origPlaceBlock) bot.placeBlock = origPlaceBlock;
         clearInterval(doorCheckInterval);
         clearInterval(stallInterval);
         bot.removeListener('diggingCompleted', onDigCompleted);
