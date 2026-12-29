@@ -10,6 +10,7 @@ export interface BotProfilePersonality {
     name: string;
     source_file: string;
     style: string | null;
+    language: string | null;
     rules: string[];
     examples: PersonalityExample[];
 }
@@ -52,21 +53,24 @@ function readPersonalityFile(repoRoot: string, file: string, candidate: string):
                 name: typeof parsed?.name === 'string' ? parsed.name : candidate,
                 source_file: path.relative(repoRoot, file).replace(/\\/g, '/'),
                 style,
+                language: null,
                 rules: [],
                 examples: [],
             };
         }
         if (typeof block === 'object') {
             const style = typeof block.style === 'string' ? block.style.trim() : null;
+            const language = typeof block.language === 'string' && block.language.trim() ? block.language.trim().toLowerCase() : null;
             const rules = Array.isArray(block.rules)
                 ? block.rules.filter((r: unknown): r is string => typeof r === 'string' && r.trim().length > 0).map((r: string) => r.trim()).slice(0, 10)
                 : [];
             const examples = parseExamples(block.examples);
-            if (!style && !rules.length && !examples.length) return null;
+            if (!style && !language && !rules.length && !examples.length) return null;
             return {
                 name: typeof parsed?.name === 'string' ? parsed.name : candidate,
                 source_file: path.relative(repoRoot, file).replace(/\\/g, '/'),
                 style,
+                language,
                 rules,
                 examples,
             };
@@ -122,6 +126,7 @@ export function formatPersonalityInstructions(personality: BotProfilePersonality
     if (!personality) return lines.join('\n');
     lines.push('Bot personality loaded from ' + personality.source_file + ' (' + personality.name + '):');
     if (personality.style) lines.push('Style: ' + personality.style);
+    if (personality.language) lines.push('Default language: ' + personality.language + '. Speak it unless the player clearly writes in another language.');
     for (const rule of personality.rules) lines.push('- ' + rule);
     if (personality.examples.length) {
         lines.push('Examples:');

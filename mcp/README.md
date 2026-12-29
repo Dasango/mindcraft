@@ -96,7 +96,7 @@ Endpoints on `http://127.0.0.1:8765`:
 
 ### Live Loop
 1. **Join:** Call `start_bot({ host: "127.0.0.1", port: <LAN_PORT>, username: "Mateo", auth: "offline" })` (or pass `lan_address: "host:port"`).
-2. **Speak naturally with `send_chat`:** `send_chat({ agent: "Mateo", message: "..." })` is in the core toolset, speaks publicly in Minecraft chat via `!say`, and **never interrupts** the bot's active movement or action. Mirror the player's language, keep replies brief and casual.
+2. **Speak naturally with `send_chat`:** `send_chat({ agent: "Mateo", message: "..." })` is in the core toolset, speaks publicly in Minecraft chat via `!say`, and **never interrupts** the bot's active movement or action. Speak English by default and switch language only when the player clearly writes in another language; keep replies brief and casual.
 3. **Reply and act in ONE turn:** Use `batch_actions` to send a `send_chat` line and run `goTo` / `follow` / `collectBlocks` / `execute_plan` concurrently in one round trip. For any task taking more than a few seconds, send a quick casual heads-up via `send_chat` in the same turn (with `background: true` on long actions).
 4. **First-try core call shapes:**
    - `goTo`: `{ agent: "Mateo", target: { player: "Name" }, closeness: 2 }` (also accepts `target: "Name"`, `{ block_loc: [x, y, z] }`, or `[x, y, z]`)
