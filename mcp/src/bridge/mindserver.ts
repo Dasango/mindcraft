@@ -12,7 +12,7 @@ import { buildHouse as buildHouseByHand } from '../builder/house.js';
 import { PlanStore, executePlan } from '../builder/plans.js';
 import { inspectShelter, findNearestSavedPlace } from '../builder/shelter.js';
 import { URGENT_LIFECYCLE_EVENTS, LifecycleEventBuffer, buildUrgentChatPayload, buildIdleHint, readSemanticFacts } from './lifecycle_events.js';
-import { findSafeFleeTarget, reactToDamage, reactToGameHurt } from './reflexes.js';
+import { findSafeFleeCandidates, reactToDamage, reactToGameHurt } from './reflexes.js';
 import { captureScreenshot } from './vision.js';
 import { parseChatLogLine, parseChatInLine, parseGameEventLine, parsePlayerDeathLine, isNoiseText, decodeDisconnectReason, explainDisconnect, healthTransition, parseScanBlocks, mergeLayers, surfaceProfile, heightmapRows, scanBandHeight, wanderTarget, inventoryPickupDelta, } from '../live/index.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, REQUIRED_NODE_MAJOR, findBadParam, nameFuzzyMatch, parseInventoryText, resolveBotNode, resolveCommandTimeout, resolveStartInput, sanitizeCommandParams, } from './helpers.js';
@@ -223,22 +223,35 @@ export class MindServerBridge {
     _emitAck(event: any, timeout_ms: any, ...args: any): Promise<any> {
         const socket = this.socket;
         return new Promise((resolve: any) => {
+            let settled = false;
+            let timer: any = null;
+            const finish = (val: any) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                resolve(val);
+            };
             const done = (...cb_args: any) => {
                 if (cb_args.length > 1)
-                    resolve(cb_args[0] ? { error: cb_args[0]?.message ?? String(cb_args[0]) } : cb_args[1]);
+                    finish(cb_args[0] ? { error: cb_args[0]?.message ?? String(cb_args[0]) } : cb_args[1]);
                 else if (cb_args[0] instanceof Error)
-                    resolve({ error: cb_args[0].message });
+                    finish({ error: cb_args[0].message });
                 else
-                    resolve(cb_args[0]);
+                    finish(cb_args[0]);
             };
             try {
-                if (timeout_ms > 0 && socket.timeout)
+                if (timeout_ms > 0 && socket.timeout) {
                     socket.timeout(timeout_ms).emit(event, ...args, done);
-                else
+                } else {
+                    if (timeout_ms > 0) {
+                        timer = setTimeout(() => finish({ error: 'operation has timed out' }), timeout_ms);
+                        timer.unref?.();
+                    }
                     socket.emit(event, ...args, done);
+                }
             }
             catch (err: any) {
-                resolve({ error: err.message });
+                finish({ error: err.message });
             }
         });
     }
@@ -275,8 +288,15 @@ export class MindServerBridge {
             name = (await this.listAgents()).find((a: any) => a.in_game)?.name ?? null;
         if (!name)
             return { error: 'No agent is registered with the MindServer. Call start_bot first.' };
-        const fresh = await this._emitAck('get-agent-state', Math.min(wait_ms, 2500), name);
-        if (fresh && !fresh.error && fresh.gameplay) this.states[name] = fresh;
+        const cachedState = this.states[name];
+        const stateAge = Date.now() - (this._state_at?.[name] ?? 0);
+        if (this.socket?.timeout && (!cachedState || stateAge > 400)) {
+            const fresh = await this._emitAck('get-agent-state', Math.min(wait_ms, 1500), name);
+            if (fresh && !fresh.error && fresh.gameplay) {
+                this.states[name] = fresh;
+                this._state_at[name] = Date.now();
+            }
+        }
         const deadline = Date.now() + wait_ms;
         while (Date.now() < deadline) {
             const state = this.states[name];
@@ -1392,23 +1412,52 @@ export class MindServerBridge {
         }
         return { agent, modes: out };
     }
-    async fleeFrom(agent_name: any, threat: any) {
+    async fleeFrom(agent_name: any, threat: any, opts: { distance?: number; _reflex?: boolean } = {}) {
         const agent = agent_name ?? this.defaultAgentName();
+        const isReflex = Boolean(opts?._reflex);
+        const cached = this.states?.[agent];
+        const state = (cached && !cached.error && cached.gameplay?.position) ? cached : await this.getState(agent, 1500);
+        if (state?.error || !state?.gameplay?.position)
+            return { error: state?.error ?? 'No position available for flee_from' };
         let threat_pos = threat && [threat.x, threat.y, threat.z].every((v: any) => Number.isFinite(v)) ? threat : null;
         if (!threat_pos && threat?.player) {
-            const r = await this.runCommand(agent, 'locate', { target: { player: threat.player } }, { timeout_ms: 10000 });
+            const near = (state.nearby?.playerPositions ?? []).find((p: any) => p?.name === threat.player);
+            if (near && Array.isArray(near.pos) && near.pos.length >= 3) {
+                threat_pos = { x: Number(near.pos[0]), y: Number(near.pos[1]), z: Number(near.pos[2]) };
+            } else if (near?.position && Number.isFinite(near.position.x)) {
+                threat_pos = { x: Number(near.position.x), y: Number(near.position.y), z: Number(near.position.z) };
+            }
+        }
+        if (!threat_pos && threat?.player) {
+            const r = await this.runCommand(agent, 'locate', { target: { player: threat.player } }, { timeout_ms: 4000, _reflex: isReflex });
             const m = /\((-?\d+), (-?\d+), (-?\d+)\)/.exec(r.result ?? '');
             if (m)
                 threat_pos = { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) };
         }
         if (!threat_pos)
             return { error: 'flee_from needs threat {x,y,z} or {player}' };
-        const state = await this.getState(agent, 2500);
-        if (state?.error)
-            return { error: state.error };
-        const target = await findSafeFleeTarget(this, agent, state.gameplay.position, threat_pos, 16);
-        const res = await this.runCommand(agent, 'goTo', { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0, no_dig: true }, { timeout_ms: 30000 });
-        return { agent, threat: threat_pos, flee_to: target, moved: !res.error, error: res.error };
+        const distance = typeof opts?.distance === 'number' && Number.isFinite(opts.distance) ? opts.distance : 6;
+        const candidates = await findSafeFleeCandidates(this, agent, state.gameplay.position, threat_pos, distance);
+        let lastTarget: { x: number; y: number; z: number } | null = null;
+        let lastError: string | null = null;
+        for (const target of candidates) {
+            lastTarget = target;
+            const res = await this.runCommand(
+                agent,
+                'goTo',
+                { target: { block_loc: [target.x, target.y, target.z] }, closeness: 0, no_dig: true },
+                { timeout_ms: 8000, _reflex: isReflex },
+            );
+            if (!res.error) {
+                return { agent, threat: threat_pos, flee_to: target, moved: true, error: null };
+            }
+            lastError = res.error;
+        }
+        const fallback = await this.runCommand(agent, 'moveAway', { distance: Math.min(3, Math.max(2, Math.round(distance / 2))) }, { timeout_ms: 5000, _reflex: isReflex });
+        if (!fallback.error) {
+            return { agent, threat: threat_pos, flee_to: lastTarget, moved: true, fallback: 'moveAway', error: null };
+        }
+        return { agent, threat: threat_pos, flee_to: lastTarget, moved: false, error: lastError ?? fallback.error };
     }
     startWander(agent_name: any, { radius = 8, seconds = 60 }: any = {}) {
         const agent = agent_name ?? this.defaultAgentName();
