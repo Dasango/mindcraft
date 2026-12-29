@@ -7,6 +7,7 @@
 import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import { log } from './skills.js';
+import { findSafeStrollTarget, safeDirection } from './safe_ground.js';
 
 export const DANCE_STYLES = ['mix', 'shift', 'jump', 'spin'];
 
@@ -148,7 +149,8 @@ async function freeWalk(bot, ms, turnPerSec) {
     let blocked = 0;
     let jumpTicks = 0;
     while (Date.now() < until && !bot.interrupt_code) {
-        const s = stepAhead(bot, yaw);
+        let s = stepAhead(bot, yaw);
+        if (s !== 'blocked' && !safeDirection(bot, yaw, 1.0)) s = 'unsafe';
         if (s === 'blocked' || s === 'unsafe') {
             yaw += (turnPerSec >= 0 ? 1 : -1) * (0.45 + Math.random() * 0.35);
             look(bot, yaw, 0);
@@ -169,7 +171,7 @@ async function freeWalk(bot, ms, turnPerSec) {
             bot.setControlState('jump', true);
         } else if (jumpTicks > 0) {
             if (--jumpTicks === 0) bot.setControlState('jump', false);
-        } else if (Math.random() < 0.008) {
+        } else if (Math.random() < 0.008 && safeDirection(bot, yaw, 1.6)) {
             jumpTicks = 2;
             bot.setControlState('jump', true);
         }
@@ -193,18 +195,26 @@ export async function wander(bot, seconds = 60, radius = 10) {
     const done = { stroll: 0, circle: 0, pause: 0 };
     try {
         const mv = new pf.Movements(bot);
-        mv.canDig = false; mv.allow1by1towers = false; mv.scafoldingBlocks = []; mv.allowParkour = false;
+        mv.canDig = false; mv.allow1by1towers = false; mv.scafoldingBlocks = []; mv.allowParkour = false; mv.allowSprinting = false; mv.maxDropDown = 1; mv.canPlaceOn = false;
         bot.pathfinder.setMovements(mv);
     } catch { /* ignore: fake bot in tests */ }
     try {
         while (Date.now() < until && !bot.interrupt_code) {
             const far = bot.entity.position.distanceTo(start) > radius;
             const roll = Math.random();
-            const kind = far || roll < 0.45 ? 'stroll' : roll < 0.85 ? 'circle' : 'pause';
+            let kind = far || roll < 0.45 ? 'stroll' : roll < 0.85 ? 'circle' : 'pause';
             const left = until - Date.now();
             if (kind === 'stroll') {
-                const a = Math.random() * Math.PI * 2, d = far ? 2 : Math.min(radius, 4 + Math.random() * Math.max(1, radius - 4));
-                const goal = new pf.goals.GoalNearXZ(start.x + Math.cos(a) * d, start.z + Math.sin(a) * d, 1.5);
+                const spot = findSafeStrollTarget(bot, start, radius);
+                if (!spot) {
+                    done.stroll--;
+                    kind = 'pause';
+                    look(bot, bot.entity.yaw + (Math.random() - 0.5) * 1.8, 0);
+                    await wait(bot, Math.min(600 + Math.random() * 900, left));
+                    done.pause++;
+                    continue;
+                }
+                const goal = new pf.goals.GoalNear(spot.x + 0.5, spot.y, spot.z + 0.5, 0);
                 let timer = null;
                 try {
                     await Promise.race([
@@ -225,7 +235,7 @@ export async function wander(bot, seconds = 60, radius = 10) {
             }
             done[kind]++;
             const extra = Math.random();
-            if (!bot.interrupt_code && kind === 'pause' && extra < 0.25) { bot.setControlState('jump', true); await wait(bot, 220); bot.setControlState('jump', false); }
+            if (!bot.interrupt_code && kind === 'pause' && extra < 0.25 && safeDirection(bot, bot.entity.yaw, 1.0)) { bot.setControlState('jump', true); await wait(bot, 220); bot.setControlState('jump', false); }
             else if (!bot.interrupt_code && kind === 'pause' && extra < 0.45) {
                 for (let i = 0; i < 2; i++) { bot.setControlState('sneak', i % 2 === 0); await wait(bot, 160); }
                 bot.setControlState('sneak', false);

@@ -3,6 +3,7 @@ import * as world from "./world.js";
 import { filterSurfaceBlocks, usesSurfaceFilter, noVisibleSurfaceMessage } from "./surface_filter.js";
 import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
+import { safeStandAt, safeLine } from './safe_ground.js';
 import settings from "../../../settings.js";
 
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
@@ -6259,6 +6260,36 @@ export async function escapeLava(bot, max_ms = 5000) {
     return !inLava();
 }
 
+function safeMoveAwaySpot(bot, distance) {
+    if (typeof bot.blockAt !== 'function' || !bot.entity?.onGround) return null;
+    const p = bot.entity.position;
+    const refY = Math.floor(p.y + 0.001);
+    const cx = Math.floor(p.x), cz = Math.floor(p.z);
+    let dropNear = false;
+    for (let dx = -4; dx <= 4 && !dropNear; dx++) {
+        for (let dz = -4; dz <= 4 && !dropNear; dz++) {
+            if (safeStandAt(bot, cx + dx, cz + dz, refY, { margin: 0, up: 1, down: 3 }) === null) dropNear = true;
+        }
+    }
+    if (!dropNear) return null;
+    const want = Math.max(2, Math.min(8, distance));
+    const R = Math.ceil(want) + 1;
+    let best = null, bestScore = -Infinity;
+    for (let dx = -R; dx <= R; dx++) {
+        for (let dz = -R; dz <= R; dz++) {
+            const d = Math.hypot(dx, dz);
+            if (d < 1.5 || d > R) continue;
+            const x = cx + dx, z = cz + dz;
+            const y = safeStandAt(bot, x, z, refY, { margin: 1, up: 1, down: 1 });
+            if (y === null) continue;
+            if (!safeLine(bot, p, { x: x + 0.5, y, z: z + 0.5 }, 1)) continue;
+            const score = -Math.abs(d - want);
+            if (score > bestScore) { bestScore = score; best = { x, y, z }; }
+        }
+    }
+    return best ?? false;
+}
+
 export async function moveAway(bot, distance) {
     /**
      * Move away from current position in any direction.
@@ -6269,17 +6300,23 @@ export async function moveAway(bot, distance) {
      * await skills.moveAway(bot, 8);
      **/
     const pos = bot.entity.position;
+    const safeSpot = safeMoveAwaySpot(bot, distance);
+    if (safeSpot === false) {
+        log(bot, 'Stayed put: no safe ground to move away to from here.');
+        return false;
+    }
     // getting far away with enemies about is fleeing, and that is done with an eye on where they all are
-    if (distance >= 10 && world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 12)) {
+    if (!safeSpot && distance >= 10 && world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 12)) {
         return await avoidEnemies(bot, 16, 12);
     }
     let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
-    let inverted_goal = new pf.goals.GoalInvert(goal);
+    let inverted_goal = safeSpot ? new pf.goals.GoalNear(safeSpot.x + 0.5, safeSpot.y, safeSpot.z + 0.5, 0) : new pf.goals.GoalInvert(goal);
     const moveSafe = new pf.Movements(bot);
     moveSafe.canDig = false;
     moveSafe.canOpenDoors = true;
     moveSafe.allow1by1towers = false;
     moveSafe.scafoldingBlocks = [];
+    if (safeSpot) { moveSafe.allowSprinting = false; moveSafe.maxDropDown = 1; moveSafe.allowParkour = false; }
     bot.pathfinder.setMovements(moveSafe);
 
     if (bot.modes.isOn('cheat')) {
