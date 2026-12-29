@@ -634,10 +634,12 @@ export async function breakBlocks(bot, blocks) {
         const ok = await breakBlockAt(bot, x, y, z);
         if (ok) {
             broken++;
+            bot.lastBreakProgress = Date.now();
         } else {
             const after = bot.blockAt(Vec3(x, y, z));
             if (!after || after.name === 'air' || after.name === 'cave_air' || after.name === 'void_air') {
                 broken++;
+                bot.lastBreakProgress = Date.now();
             } else {
                 failed++;
                 if (errors.length < 5) errors.push(`(${x},${y},${z}) ${existing.name}`);
@@ -4788,21 +4790,52 @@ function isSafeScaffoldRemoval(bot, pos) {
     return true;
 }
 
+function pendingScaffoldMap(bot) {
+    if (!bot.pathfinderScaffoldPending) bot.pathfinderScaffoldPending = new Map();
+    return bot.pathfinderScaffoldPending;
+}
+
+function scaffoldKey(pos) {
+    return pos.x + ',' + pos.y + ',' + pos.z;
+}
+
+function scaffoldStillPlaced(entry, blk) {
+    if (!entry.name || blk.name === entry.name) return true;
+    if (entry.name === 'stone' && (CHEAP_SCAFFOLD_BLOCKS.includes(blk.name) || FORBIDDEN_SCAFFOLD_BLOCKS.has(blk.name))) return true;
+    return false;
+}
+
 async function cleanupPathfinderScaffolds(bot, placedEntries) {
-    if (!placedEntries || placedEntries.length === 0) return;
-    const ordered = [...placedEntries].sort((a, b) => (b.pos.y - a.pos.y) || (b.order - a.order));
+    const pending = pendingScaffoldMap(bot);
+    for (const entry of placedEntries || []) {
+        const key = scaffoldKey(entry.pos);
+        if (!pending.has(key)) pending.set(key, entry);
+    }
+    if (pending.size === 0 || bot.interrupt_code) return;
+    const ordered = [...pending.values()].sort((a, b) => (b.pos.y - a.pos.y) || (b.order - a.order));
     let removed = 0;
     for (const entry of ordered) {
         if (bot.interrupt_code) break;
+        const key = scaffoldKey(entry.pos);
         const blk = bot.blockAt(entry.pos);
-        if (!blk || blk.name === 'air' || blk.name === 'cave_air' || blk.name === 'void_air') continue;
-        if (entry.name && blk.name !== entry.name) continue;
+        if (!blk || blk.name === 'air' || blk.name === 'cave_air' || blk.name === 'void_air') {
+            pending.delete(key);
+            continue;
+        }
+        if (!scaffoldStillPlaced(entry, blk)) {
+            pending.delete(key);
+            continue;
+        }
         if (bot.entity.position.distanceTo(entry.pos.offset(0.5, 0.5, 0.5)) > 4.5) continue;
         if (!isSafeScaffoldRemoval(bot, entry.pos)) continue;
         if (!bot.canDigBlock(blk)) continue;
         try {
             await bot.dig(blk, true);
-            removed++;
+            const after = bot.blockAt(entry.pos);
+            if (!after || after.name === 'air' || after.name === 'cave_air' || after.name === 'void_air') {
+                removed++;
+                pending.delete(key);
+            }
         } catch {}
     }
     if (removed > 0) log(bot, `Cleaned up ${removed} pathfinder scaffold block${removed === 1 ? '' : 's'}.`);
@@ -4820,6 +4853,9 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     const prof_before = pfSnapshot(bot);
     let prof_t1 = prof_t0;
     await getFree(bot);
+    if (!bot.interrupt_code && bot.pathfinderScaffoldPending && bot.pathfinderScaffoldPending.size > 0) {
+        await cleanupPathfinderScaffolds(bot, []);
+    }
     // the path itself stops to breathe where it can, so only surface first when the air is running out
     if (bot.oxygenLevel === undefined || bot.oxygenLevel < 10)
         await swimToSurface(bot);
@@ -5005,7 +5041,9 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
                 const key = `${targetPos.x},${targetPos.y},${targetPos.z}`;
                 if (!placedScaffolds.has(key)) {
                     const after = bot.blockAt(targetPos);
-                    placedScaffolds.set(key, { pos: targetPos.clone(), name: after?.name || null, order: scaffoldOrder++ });
+                    const recorded = { pos: targetPos.clone(), name: after?.name || null, order: scaffoldOrder++ };
+                    placedScaffolds.set(key, recorded);
+                    pendingScaffoldMap(bot).set(key, recorded);
                 }
             }
             return res;
@@ -5036,7 +5074,7 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
                     );
                 });
                 if (origPlaceBlock && bot.placeBlock !== origPlaceBlock) bot.placeBlock = origPlaceBlock;
-                if (placedScaffolds.size > 0 && !bot.interrupt_code) {
+                if (!bot.interrupt_code) {
                     await cleanupPathfinderScaffolds(bot, [...placedScaffolds.values()]);
                 }
                 return true;
@@ -5087,6 +5125,9 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
         throw stuck_error ?? err;
     } finally {
         if (origPlaceBlock && bot.placeBlock !== origPlaceBlock) bot.placeBlock = origPlaceBlock;
+        if (!bot.interrupt_code && pendingScaffoldMap(bot).size > 0) {
+            try { await cleanupPathfinderScaffolds(bot, []); } catch {}
+        }
         clearInterval(doorCheckInterval);
         clearInterval(stallInterval);
         bot.removeListener('diggingCompleted', onDigCompleted);

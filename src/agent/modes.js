@@ -194,6 +194,15 @@ const modes_list = [
             }
             const bot = agent.bot;
             const cur_dig_block = bot.targetDigBlock;
+            const breaking = agent.actions?.currentActionLabel === 'action:breakBlocks';
+            const recent_break = bot.lastBreakProgress && Date.now() - bot.lastBreakProgress < this.max_stuck_time * 1000;
+            if (cur_dig_block || (breaking && recent_break)) {
+                this.prev_location = bot.entity.position.clone();
+                this.stuck_time = 0;
+                this.last_time = Date.now();
+                this.prev_dig_block = cur_dig_block || null;
+                return;
+            }
             if (cur_dig_block && !this.prev_dig_block) {
                 this.prev_dig_block = cur_dig_block;
             }
