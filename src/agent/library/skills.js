@@ -4805,7 +4805,35 @@ function scaffoldStillPlaced(entry, blk) {
     return false;
 }
 
-async function cleanupPathfinderScaffolds(bot, placedEntries) {
+async function approachPendingScaffold(bot, pos) {
+    if (!bot.entity || bot.interrupt_code) return;
+    if (bot.entity.position.distanceTo(pos.offset(0.5, 0.5, 0.5)) <= 4.2) return;
+    const movements = new pf.Movements(bot);
+    movements.canDig = false;
+    movements.allow1by1towers = false;
+    movements.scafoldingBlocks = [];
+    bot.pathfinder.setMovements(movements);
+    try {
+        await bot.pathfinder.goto(new pf.goals.GoalNear(pos.x, pos.y, pos.z, 2));
+    } catch {}
+}
+
+async function stepOffScaffold(bot, pos) {
+    if (isSafeScaffoldRemoval(bot, pos)) return;
+    const feet = bot.entity.position;
+    const dx = Math.abs(feet.x - (pos.x + 0.5));
+    const dz = Math.abs(feet.z - (pos.z + 0.5));
+    if (dx < 1.2 && dz < 1.2 && pos.y <= Math.floor(feet.y)) {
+        try { await moveAway(bot, 2); } catch {}
+    }
+}
+
+export async function retryPendingScaffolds(bot) {
+    if (!bot.pathfinderScaffoldPending || bot.pathfinderScaffoldPending.size === 0 || bot.interrupt_code) return;
+    await cleanupPathfinderScaffolds(bot, [], true);
+}
+
+async function cleanupPathfinderScaffolds(bot, placedEntries, approach = false) {
     const pending = pendingScaffoldMap(bot);
     for (const entry of placedEntries || []) {
         const key = scaffoldKey(entry.pos);
@@ -4818,7 +4846,8 @@ async function cleanupPathfinderScaffolds(bot, placedEntries) {
         if (bot.interrupt_code) break;
         const key = scaffoldKey(entry.pos);
         const blk = bot.blockAt(entry.pos);
-        if (!blk || blk.name === 'air' || blk.name === 'cave_air' || blk.name === 'void_air') {
+        if (!blk) continue;
+        if (blk.name === 'air' || blk.name === 'cave_air' || blk.name === 'void_air') {
             pending.delete(key);
             continue;
         }
@@ -4826,8 +4855,14 @@ async function cleanupPathfinderScaffolds(bot, placedEntries) {
             pending.delete(key);
             continue;
         }
+        if (approach && bot.entity.position.distanceTo(entry.pos.offset(0.5, 0.5, 0.5)) > 4.5 && bot.entity.position.distanceTo(entry.pos.offset(0.5, 0.5, 0.5)) <= 24) {
+            await approachPendingScaffold(bot, entry.pos);
+        }
         if (bot.entity.position.distanceTo(entry.pos.offset(0.5, 0.5, 0.5)) > 4.5) continue;
-        if (!isSafeScaffoldRemoval(bot, entry.pos)) continue;
+        if (!isSafeScaffoldRemoval(bot, entry.pos)) {
+            if (approach) await stepOffScaffold(bot, entry.pos);
+            if (!isSafeScaffoldRemoval(bot, entry.pos)) continue;
+        }
         if (!bot.canDigBlock(blk)) continue;
         try {
             await bot.dig(blk, true);
@@ -4854,7 +4889,7 @@ export async function goToGoal(bot, goal, { no_dig = false } = {}) {
     let prof_t1 = prof_t0;
     await getFree(bot);
     if (!bot.interrupt_code && bot.pathfinderScaffoldPending && bot.pathfinderScaffoldPending.size > 0) {
-        await cleanupPathfinderScaffolds(bot, []);
+        await cleanupPathfinderScaffolds(bot, [], true);
     }
     // the path itself stops to breathe where it can, so only surface first when the air is running out
     if (bot.oxygenLevel === undefined || bot.oxygenLevel < 10)

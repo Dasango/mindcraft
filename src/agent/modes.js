@@ -32,6 +32,12 @@ const modes_list = [
         fall_blocks: ['sand', 'gravel', 'concrete_powder'], // includes matching substrings like 'sandstone' and 'red_sand'
         update: async function (agent) {
             const bot = agent.bot;
+            if (agent.isIdle() && bot.pathfinderScaffoldPending && bot.pathfinderScaffoldPending.size > 0 && !bot.interrupt_code && !this.cleaning_scaffolds) {
+                this.cleaning_scaffolds = true;
+                execute(this, agent, async () => {
+                    try { await skills.retryPendingScaffolds(bot); } finally { this.cleaning_scaffolds = false; }
+                });
+            }
             skills.ownAir(bot);
             skills.rememberDeaths(bot);
             let block = bot.blockAt(bot.entity.position);
