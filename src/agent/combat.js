@@ -184,9 +184,16 @@ export const combat = {
         if (stand) combat.cornered_until = Math.max(combat.cornered_until, now + 10000);
         const go_on = travelling && !slow_ahead && (bot.health >= skills.RETREAT_HEALTH ? under_fire && (covered > 3.5 || now - combat.action_since < 2500 || unreachable_archer) // (the walk may have only just begun)
             : exposed);
-        const close_armed = bot.health > 5 && skills.hasMeleeWeapon(bot) && enemy.name !== 'creeper' && bot.entity.position.distanceTo(enemy.position) <= 6 && skills.hasLineOfSight(bot, enemy);
+        const dmgInfo = bot.lastDamageInfo;
+        const hit_by_projectile = !!dmgInfo && dmgInfo.projectile && now - dmgInfo.time < 3500;
+        const dmgShooter = (hit_by_projectile && dmgInfo.sourceId != null) ? bot.entities?.[dmgInfo.sourceId] : null;
+        const ranged_shooter = (dmgShooter && dmgShooter.isValid !== false) ? dmgShooter : (archer_vis || far_shooter || (skills.isRangedThreat(bot, enemy) ? enemy : null));
+        const enemy_dist = bot.entity.position.distanceTo(enemy.position);
+        const short_armed_ranged = bot.health > 6 && skills.hasMeleeWeapon(bot) && !skills.isExplosiveEntity(enemy) && skills.isRangedThreat(bot, enemy) && path_clear && enemy_dist <= 14;
+        const close_armed = (bot.health > 5 && skills.hasMeleeWeapon(bot) && !skills.isExplosiveEntity(enemy) && enemy_dist <= 6 && skills.hasLineOfSight(bot, enemy)) || short_armed_ranged;
         const flee_cooling = now - (combat.fled_at ?? 0) < 4000;
-        const retreat = flees && clear && !close_armed && !flee_cooling && (outmatched || (unreachable_archer && !go_on) || (bot.health < skills.RETREAT_HEALTH && now > combat.cornered_until && !go_on));
+        const projectile_retreat = hit_by_projectile && (!skills.hasMeleeWeapon(bot) || !path_clear || enemy_dist > 14);
+        const retreat = flees && clear && !close_armed && !flee_cooling && (outmatched || projectile_retreat || (unreachable_archer && !go_on) || (bot.health < skills.RETREAT_HEALTH && now > combat.cornered_until && !go_on));
         // with a shield, a creeper is never passed by: a hit in passing only lights it, and walking on leaves the
         // blast at the bot's back. without a shield, a close or lit creeper is also stopped for so the bot backs off
         const off_hand = bot.inventory.slots[45];
@@ -210,9 +217,15 @@ export const combat = {
                 : `No way to get to the ${enemy.name} that is shooting at me, getting out of its sight!`;
             return { owner: 'self_preservation', message: why, run: async () => {
                 combat.fled_at = Date.now();
-                const escaped = await skills.avoidEnemies(agent.bot, enemy === far_shooter ? 16 : 12, outmatched && agent.isIdle() ? 30 : 15);
-                // with nowhere to run, fighting is all that is left. not for a bot with nothing to fight with:
-                // it goes on keeping out of sight and out of reach
+                let escaped = false;
+                if (ranged_shooter && (hit_by_projectile || skills.isRangedThreat(bot, enemy))) {
+                    escaped = await skills.seekCover(agent.bot, ranged_shooter, 10, 6);
+                }
+                if (!escaped) {
+                    const fleeDist = skills.isExplosiveEntity(enemy) ? 9 : (enemy === far_shooter ? 14 : 10);
+                    const fleeSec = skills.isExplosiveEntity(enemy) ? 8 : (outmatched && agent.isIdle() ? 14 : 10);
+                    escaped = await skills.avoidEnemies(agent.bot, fleeDist, fleeSec);
+                }
                 if (!escaped && !outmatched && !unreachable_archer) combat.cornered_until = Date.now() + 30000;
             } };
         }

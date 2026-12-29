@@ -187,7 +187,13 @@ export function getFullState(agent) {
             biome: getBiomeName(bot),
             weather,
             timeOfDay: bot.time.timeOfDay,
-            timeLabel
+            timeLabel,
+            lastDeath: (bot.lastDeath && !bot.lastDeath.recovered && Date.now() < bot.lastDeath.despawnAt) ? {
+                pos: bot.lastDeath.pos,
+                dimension: bot.lastDeath.dimension,
+                secondsLeft: Math.max(0, Math.round((bot.lastDeath.despawnAt - Date.now()) / 1000)),
+                items: bot.lastDeath.items
+            } : null
         },
         action: {
             current: activity.current,

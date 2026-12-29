@@ -463,7 +463,14 @@ export class Agent {
         let prev_health = this.bot.health;
         this.bot.lastDamageTime = 0;
         this.bot.lastDamageTaken = 0;
+        this.bot._lastInvSnapshot = [];
+        this.bot.lastDeath = null;
+        this.bot.lastDamageInfo = null;
         this.bot.on('health', () => {
+            if (this.bot.health > 0) {
+                const curItems = this.bot.inventory?.items?.() || [];
+                if (curItems.length > 0) this.bot._lastInvSnapshot = curItems.map(i => ({ name: i.name, count: i.count }));
+            }
             if (this.bot.health < prev_health) {
                 this.bot.lastDamageTime = Date.now();
                 this.bot.lastDamageTaken = prev_health - this.bot.health;
@@ -482,6 +489,20 @@ export class Agent {
             }
         });
         this.bot.on('death', () => {
+            const dpos = this.bot.entity?.position;
+            const curItems = this.bot.inventory?.items?.() || [];
+            const dropped = curItems.length > 0 ? curItems.map(i => ({ name: i.name, count: i.count })) : (this.bot._lastInvSnapshot || []);
+            if (dpos) {
+                const now = Date.now();
+                this.bot.lastDeath = {
+                    pos: { x: Number(dpos.x.toFixed(2)), y: Number(dpos.y.toFixed(2)), z: Number(dpos.z.toFixed(2)) },
+                    dimension: this.bot.game?.dimension ?? 'overworld',
+                    time: now,
+                    despawnAt: now + 300000,
+                    items: dropped,
+                    recovered: false
+                };
+            }
             this.actions.cancelResume();
             this.actions.stop();
         });
@@ -508,6 +529,17 @@ export class Agent {
         // inside this process (mineflayer's damage_event source); nothing else prints or emits it.
         this.bot.on('entityHurt', (entity, source) => {
             if (entity !== this.bot.entity) return;
+            const projRe = /arrow|trident|fireball|spit|potion|shulker_bullet|snowball|egg/;
+            const mePos = this.bot.entity?.position;
+            const nearProj = !!mePos && Object.values(this.bot.entities || {}).some(e => e && (e.type === 'projectile' || projRe.test(e.name || '')) && e.position && e.position.distanceTo(mePos) < 4);
+            const isProj = source?.type === 'projectile' || projRe.test(source?.name || '') || nearProj;
+            this.bot.lastDamageInfo = {
+                time: Date.now(),
+                sourceId: source?.id ?? null,
+                sourceName: source?.name ?? null,
+                sourcePos: source?.position ? source.position.clone() : null,
+                projectile: isProj
+            };
             const who = source ? (source.username ?? source.name ?? source.type ?? 'unknown') : 'environment';
             // where the bot and the attacker were, so the MCP can jump away from the attacker at once (T07)
             const xyz = (p) => p ? [p.x, p.y, p.z].map(v => v.toFixed(1)).join(',') : '-';

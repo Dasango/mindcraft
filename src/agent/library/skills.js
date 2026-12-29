@@ -1535,6 +1535,85 @@ async function duelRounds(bot, wanted = null, stay = false) {
 // ---- melee fighting --------------------------------------------------------------------------------------------
 
 const RANGED_MOBS = ['skeleton', 'stray', 'bogged', 'pillager', 'blaze', 'ghast', 'witch', 'drowned'];
+const RANGED_ITEM_RE = /bow|crossbow|trident/;
+
+export function isExplosiveEntity(entity) {
+    if (!entity) return false;
+    if (entity.name === 'creeper') return true;
+    const fuse = entity.metadata?.[16];
+    return mc.isHostile(entity) && typeof fuse === 'number' && fuse > 0 && entity.name !== 'zombie' && entity.name !== 'skeleton';
+}
+
+export function isRangedThreat(bot, entity) {
+    if (!entity) return false;
+    const held = entity.heldItem?.name || entity.equipment?.[0]?.name || '';
+    if (held && RANGED_ITEM_RE.test(held)) return true;
+    const info = bot?.lastDamageInfo;
+    if (info && info.projectile && Date.now() - info.time < 6000 && info.sourceId != null && info.sourceId === entity.id) return true;
+    return RANGED_MOBS.includes(entity.name);
+}
+
+function hasSolidRoof(bot, spot) {
+    const f = spot.floored();
+    for (let dy = 2; dy <= 6; dy++) {
+        const b = bot.blockAt(new Vec3(f.x, f.y + dy, f.z));
+        if (b && b.boundingBox === 'block' && !/_leaves$/.test(b.name)) return true;
+    }
+    return false;
+}
+
+export async function seekCover(bot, shooter, max_radius = 10, max_seconds = 6) {
+    if (!bot?.entity || !shooter?.position) return false;
+    const me = bot.entity.position;
+    if (!archerSees(bot, shooter, me)) return true;
+    const feet = me.floored();
+    let best = null;
+    let bestScore = -Infinity;
+    for (let r = 1; r <= max_radius; r++) {
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+                for (const dy of [0, 1, -1, 2, -2]) {
+                    const spot = new Vec3(feet.x + dx + 0.5, feet.y + dy, feet.z + dz + 0.5);
+                    if (!safeToStand(bot, spot)) continue;
+                    if (archerSees(bot, shooter, spot)) continue;
+                    const dist = spot.distanceTo(me);
+                    const roofBonus = hasSolidRoof(bot, spot) ? 4 : 0;
+                    const awayBonus = Math.min(4, spot.distanceTo(shooter.position) * 0.15);
+                    const score = roofBonus + awayBonus - dist;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = spot;
+                    }
+                    break;
+                }
+            }
+        }
+        if (best && r >= 4 && bestScore > 0) break;
+    }
+    if (!best) return false;
+    const movements = new pf.Movements(bot);
+    movements.canDig = false;
+    movements.canOpenDoors = true;
+    movements.allow1by1towers = false;
+    movements.scafoldingBlocks = [];
+    const deadline = Date.now() + max_seconds * 1000;
+    bot.pathfinder.setMovements(movements);
+    bot.pathfinder.setGoal(new pf.goals.GoalNear(best.x, best.y, best.z, 1));
+    try {
+        while (Date.now() < deadline && !bot.interrupt_code) {
+            if (!archerSees(bot, shooter, bot.entity.position)) {
+                log(bot, 'Took cover out of sight of ' + shooter.name + '.');
+                return true;
+            }
+            if (bot.entity.position.distanceTo(best) <= 1.2) break;
+            await new Promise(resolve => setTimeout(resolve, 150));
+        }
+    } finally {
+        bot.pathfinder.setGoal(null);
+    }
+    return !archerSees(bot, shooter, bot.entity.position);
+}
 const RUSH_FROM = 20;           // an archer is rushed under direct control from this far, with no shield
 const RUSH_WEAVE_OUTSIDE = 5;   // further than this from it, the rush slants to one side and the other
 const RUSH_WEAVE_MS = 900;
@@ -3014,6 +3093,37 @@ async function placeAgainst(bot, against, face, item) {
         } catch (err) { /* refused, out of reach from here, or could not hold the block */ }
     }
     return bot.blockAt(cell)?.boundingBox === 'block';
+}
+
+export async function recoverDeathDrops(bot, { max_age_ms = 295000 } = {}) {
+    const info = bot?.lastDeath;
+    if (!info || info.recovered || !info.pos) {
+        log(bot, 'No unrecovered death drops recorded.');
+        return false;
+    }
+    if (Date.now() - info.time > max_age_ms) {
+        log(bot, 'Last death drops are outside the 5-minute despawn window.');
+        return false;
+    }
+    if (info.dimension && bot.game?.dimension && info.dimension !== bot.game.dimension) {
+        log(bot, 'Last death was in another dimension (' + info.dimension + ').');
+        return false;
+    }
+    const beforeCount = bot.inventory.items().reduce((s, i) => s + i.count, 0);
+    let reached = await goToPosition(bot, info.pos.x, info.pos.y, info.pos.z, 2, { no_dig: true });
+    if (!reached && !bot.interrupt_code) {
+        reached = await goToPosition(bot, info.pos.x, info.pos.y, info.pos.z, 2);
+    }
+    if (!bot.interrupt_code) {
+        await pickupNearbyItems(bot);
+        await new Promise(resolve => setTimeout(resolve, 400));
+        await pickupNearbyItems(bot);
+    }
+    const dist = bot.entity.position.distanceTo(new Vec3(info.pos.x, info.pos.y, info.pos.z));
+    if (dist <= 6) info.recovered = true;
+    const gained = bot.inventory.items().reduce((s, i) => s + i.count, 0) - beforeCount;
+    log(bot, 'Drop recovery finished (dist=' + dist.toFixed(1) + ', gained=' + Math.max(0, gained) + ').');
+    return dist <= 6;
 }
 
 export async function pickupNearbyItems(bot) {
@@ -6550,7 +6660,9 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
      **/
     bot.modes.pause('self_preservation');
     const start = Date.now();
-    if (!bot.flee_chain || start - bot.flee_chain.at > 20000) bot.flee_chain = { at: start, pos: bot.entity.position.clone() };
+    const callStart = bot.entity.position.clone();
+    const maxTravel = Math.max(distance, 18);
+    if (!bot.flee_chain || start - bot.flee_chain.at > 20000 || bot.entity.position.distanceTo(bot.flee_chain.pos) > 24) bot.flee_chain = { at: start, pos: callStart.clone() };
     else bot.flee_chain.at = start;
     // running is over open ground only: digging or building a way out takes longer than the enemy needs to arrive
     const movements = new pf.Movements(bot);
@@ -6567,10 +6679,23 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
         while (enemy) {
             const now = Date.now();
             if (bot.interrupt_code) break;
-            if (bot.flee_chain && bot.entity.position.distanceTo(bot.flee_chain.pos) >= 16 && bot.entity.position.distanceTo(enemy.position) > 8) {
+            const nearbyThreats = hostilesNear(bot, distance);
+            const allGeometricallySafe = nearbyThreats.length > 0 && nearbyThreats.every(e => {
+                const d = bot.entity.position.distanceTo(e.position);
+                if (isExplosiveEntity(e)) return d >= 8 || (d > 4 && !hasLineOfSight(bot, e));
+                if (isRangedThreat(bot, e)) return !archerSees(bot, e, bot.entity.position) || d >= distance;
+                return d >= Math.min(distance, 8) || (d > 4 && !hasLineOfSight(bot, e));
+            });
+            if (allGeometricallySafe) {
                 stop();
                 lowerShield();
-                log(bot, 'Stopped fleeing, ' + Math.round(bot.entity.position.distanceTo(bot.flee_chain.pos)) + ' from where the retreat began.');
+                log(bot, 'Threat cleared, stopped fleeing ' + Math.round(bot.entity.position.distanceTo(callStart)) + ' blocks from start.');
+                return true;
+            }
+            if (bot.entity.position.distanceTo(callStart) >= maxTravel && bot.entity.position.distanceTo(enemy.position) >= 7.5) {
+                stop();
+                lowerShield();
+                log(bot, 'Stopped fleeing at travel cap, ' + Math.round(bot.entity.position.distanceTo(callStart)) + ' blocks from start.');
                 return true;
             }
             if (max_seconds > 0 && now - start > max_seconds * 1000) {

@@ -610,6 +610,14 @@ export const actionsList = [
         })
     },
     {
+        name: '!recoverDrops',
+        description: 'Walks to the last recorded death position within the 5-minute despawn window and picks up dropped items.',
+        params: {},
+        perform: runAsAction(async (agent) => {
+            return await skills.recoverDeathDrops(agent.bot);
+        })
+    },
+    {
         name: '!useOn',
         description: 'Use (right click) the given tool on a target, or on nothing.',
         params: {
