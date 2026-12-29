@@ -1537,11 +1537,33 @@ async function duelRounds(bot, wanted = null, stay = false) {
 const RANGED_MOBS = ['skeleton', 'stray', 'bogged', 'pillager', 'blaze', 'ghast', 'witch', 'drowned'];
 const RANGED_ITEM_RE = /bow|crossbow|trident/;
 
-export function isExplosiveEntity(entity) {
+export function isExplosiveEntity(bot, entity) {
     if (!entity) return false;
-    if (entity.name === 'creeper') return true;
-    const fuse = entity.metadata?.[16];
-    return mc.isHostile(entity) && typeof fuse === 'number' && fuse > 0 && entity.name !== 'zombie' && entity.name !== 'skeleton';
+    const keys = bot?.registry?.entitiesByName?.[entity.name]?.metadataKeys
+        || bot?.registry?.entities?.[entity.entityType]?.metadataKeys
+        || [];
+    return keys.includes('swell_dir') || keys.includes('fuse') || keys.includes('is_ignited');
+}
+
+function projectileAimedAtBot(bot, projectile) {
+    if (!projectile?.position || !projectile.velocity || !bot?.entity?.position) return false;
+    const toBot = bot.entity.position.minus(projectile.position);
+    const speed = projectile.velocity.norm();
+    const dist = toBot.norm();
+    if (speed < 0.05 || dist < 0.2 || dist > 24) return false;
+    const dot = (projectile.velocity.x * toBot.x + projectile.velocity.y * toBot.y + projectile.velocity.z * toBot.z) / (speed * dist);
+    return dot > 0.7;
+}
+
+function nearbyProjectileAimedAtBot(bot, entity) {
+    if (!bot?.entities || !entity?.position) return false;
+    for (const p of Object.values(bot.entities)) {
+        if (!p || p.type !== 'projectile' || !p.position) continue;
+        if (p.position.distanceTo(entity.position) > 3 && p.position.distanceTo(bot.entity.position) > 16) continue;
+        if (!projectileAimedAtBot(bot, p)) continue;
+        if (p.position.distanceTo(entity.position) <= 4) return true;
+    }
+    return false;
 }
 
 export function isRangedThreat(bot, entity) {
@@ -1550,7 +1572,7 @@ export function isRangedThreat(bot, entity) {
     if (held && RANGED_ITEM_RE.test(held)) return true;
     const info = bot?.lastDamageInfo;
     if (info && info.projectile && Date.now() - info.time < 6000 && info.sourceId != null && info.sourceId === entity.id) return true;
-    return RANGED_MOBS.includes(entity.name);
+    return nearbyProjectileAimedAtBot(bot, entity);
 }
 
 function hasSolidRoof(bot, spot) {
@@ -6682,7 +6704,7 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
             const nearbyThreats = hostilesNear(bot, distance);
             const allGeometricallySafe = nearbyThreats.length > 0 && nearbyThreats.every(e => {
                 const d = bot.entity.position.distanceTo(e.position);
-                if (isExplosiveEntity(e)) return d >= 8 || (d > 4 && !hasLineOfSight(bot, e));
+                if (isExplosiveEntity(bot, e)) return d >= 8 || (d > 4 && !hasLineOfSight(bot, e));
                 if (isRangedThreat(bot, e)) return !archerSees(bot, e, bot.entity.position) || d >= distance;
                 return d >= Math.min(distance, 8) || (d > 4 && !hasLineOfSight(bot, e));
             });

@@ -189,8 +189,8 @@ export const combat = {
         const dmgShooter = (hit_by_projectile && dmgInfo.sourceId != null) ? bot.entities?.[dmgInfo.sourceId] : null;
         const ranged_shooter = (dmgShooter && dmgShooter.isValid !== false) ? dmgShooter : (archer_vis || far_shooter || (skills.isRangedThreat(bot, enemy) ? enemy : null));
         const enemy_dist = bot.entity.position.distanceTo(enemy.position);
-        const short_armed_ranged = bot.health > 6 && skills.hasMeleeWeapon(bot) && !skills.isExplosiveEntity(enemy) && skills.isRangedThreat(bot, enemy) && path_clear && enemy_dist <= 14;
-        const close_armed = (bot.health > 5 && skills.hasMeleeWeapon(bot) && !skills.isExplosiveEntity(enemy) && enemy_dist <= 6 && skills.hasLineOfSight(bot, enemy)) || short_armed_ranged;
+        const short_armed_ranged = bot.health > 6 && skills.hasMeleeWeapon(bot) && !skills.isExplosiveEntity(bot, enemy) && skills.isRangedThreat(bot, enemy) && path_clear && enemy_dist <= 14;
+        const close_armed = (bot.health > 5 && skills.hasMeleeWeapon(bot) && !skills.isExplosiveEntity(bot, enemy) && enemy_dist <= 6 && skills.hasLineOfSight(bot, enemy)) || short_armed_ranged;
         const flee_cooling = now - (combat.fled_at ?? 0) < 4000;
         const projectile_retreat = hit_by_projectile && (!skills.hasMeleeWeapon(bot) || !path_clear || enemy_dist > 14);
         const retreat = flees && clear && !close_armed && !flee_cooling && (outmatched || projectile_retreat || (unreachable_archer && !go_on) || (bot.health < skills.RETREAT_HEALTH && now > combat.cornered_until && !go_on));
@@ -222,8 +222,8 @@ export const combat = {
                     escaped = await skills.seekCover(agent.bot, ranged_shooter, 10, 6);
                 }
                 if (!escaped) {
-                    const fleeDist = skills.isExplosiveEntity(enemy) ? 9 : (enemy === far_shooter ? 14 : 10);
-                    const fleeSec = skills.isExplosiveEntity(enemy) ? 8 : (outmatched && agent.isIdle() ? 14 : 10);
+                    const fleeDist = skills.isExplosiveEntity(bot, enemy) ? 9 : (enemy === far_shooter ? 14 : 10);
+                    const fleeSec = skills.isExplosiveEntity(bot, enemy) ? 8 : (outmatched && agent.isIdle() ? 14 : 10);
                     escaped = await skills.avoidEnemies(agent.bot, fleeDist, fleeSec);
                 }
                 if (!escaped && !outmatched && !unreachable_archer) combat.cornered_until = Date.now() + 30000;
