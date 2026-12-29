@@ -99,6 +99,13 @@ function isNonTrackedAction(actionName: string | null | undefined): boolean {
     return false;
 }
 
+function isHoldingStill(state: any): boolean {
+    const label = actionLabelFromState(state);
+    if (!label) return false;
+    const bare = label.replace(/^action:/, '');
+    return bare === 'stay' || bare === 'sleep';
+}
+
 function readPos(state: any): WatchdogPosition | null {
     const p = state?.gameplay?.position;
     if (!p || typeof p.x !== 'number' || typeof p.y !== 'number' || typeof p.z !== 'number') return null;
@@ -235,6 +242,7 @@ export class ActionProgressWatchdog {
 
         if (!state?.gameplay || (state.gameplay.health ?? 1) <= 0) return { kind: 'none' };
         if (wanderRunning || rescuing) return { kind: 'none' };
+        if (isHoldingStill(state)) return { kind: 'none' };
 
         const now = this.now();
         const s = this.ensure(agent);

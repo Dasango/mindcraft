@@ -20,6 +20,9 @@ export function resolveCommandTimeout(name: string, params: Record<string, unkno
         const num = typeof params?.num === 'number' && Number.isFinite(params.num) ? Math.max(1, params.num) : 1;
         return Math.min(300000, Math.max(90000, 30000 + num * 12000));
     }
+    if (name === 'stay' && Number(params?.seconds) === -1) {
+        return 0;
+    }
     if (name === 'goTo') {
         return 90000;
     }

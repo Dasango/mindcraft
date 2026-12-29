@@ -886,18 +886,18 @@ export class MindServerBridge {
         this._touchActivity(agent);
         const job: any = { id, agent, name, params: params ?? {}, status: 'running', started_at: new Date().toISOString(), ended_at: null, result: null, error: null, outcome: null };
         this.jobs.set(id, job);
-        const watchdog = setTimeout(() => {
+        const watchdog = effectiveTimeout > 0 ? setTimeout(() => {
             if (job.status === 'running') {
                 job.status = 'error';
                 job.error = 'job timed out (no ack from the bot)';
                 job.outcome = 'unreached';
                 job.ended_at = new Date().toISOString();
             }
-        }, effectiveTimeout > 0 ? effectiveTimeout + 5000 : 600000);
-        watchdog.unref?.();
+        }, effectiveTimeout + 5000) : null;
+        watchdog?.unref?.();
         job._watchdog = watchdog;
         this.runCommand(job.agent, name, job.params, { timeout_ms: effectiveTimeout }).then((res: any) => {
-            clearTimeout(watchdog);
+            if (watchdog) clearTimeout(watchdog);
             job._watchdog = null;
             if (job.status !== 'running')
                 return;
@@ -908,7 +908,7 @@ export class MindServerBridge {
             job.ended_at = new Date().toISOString();
             this._touchActivity(job.agent);
         }).catch((e: any) => {
-            clearTimeout(watchdog);
+            if (watchdog) clearTimeout(watchdog);
             job._watchdog = null;
             if (job.status !== 'running')
                 return;
