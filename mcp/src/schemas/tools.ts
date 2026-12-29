@@ -59,13 +59,20 @@ const TARGET_FIELD_DOCS: Record<string, string> = {
 function targetToZod(param: CommandParamSpec): z.ZodTypeAny {
     const accepts = (param.accepts?.length ? param.accepts : [...TARGET_FIELDS])
         .filter(field => field in TARGET_FIELD_SCHEMAS);
-    const variants = accepts.map(field =>
+    const variants: z.ZodTypeAny[] = accepts.map(field =>
         z.object({ [field]: TARGET_FIELD_SCHEMAS[field]!() }).strict());
+    if (accepts.includes('player')) {
+        variants.push(z.string().min(1));
+    }
+    if (accepts.includes('block_loc')) {
+        variants.push(z.tuple([z.number().int(), z.number().int(), z.number().int()]));
+    }
     const docs = accepts.map(field => TARGET_FIELD_DOCS[field]).join('; ');
+    const shorthand = accepts.includes('player') ? ' Also accepts a player name string directly.' : '';
     const schema: z.ZodTypeAny = variants.length === 1
         ? variants[0]!
         : z.union(variants as unknown as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]);
-    return schema.describe(`A target object with exactly one field: ${docs}. ${param.description ?? ''}`.trim());
+    return schema.describe(`Target object with one field: ${docs}.${shorthand} ${param.description ?? ''}`.trim());
 }
 
 export function paramToZod(param: CommandParamSpec): z.ZodTypeAny {

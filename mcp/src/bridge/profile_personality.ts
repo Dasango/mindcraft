@@ -116,7 +116,8 @@ export function loadProfilePersonality(repoRoot: string, profileName?: string | 
 export function formatPersonalityInstructions(personality: BotProfilePersonality | null): string {
     const lines: string[] = [
         'Use the lightweight core tools by default and call load_skill(skill) whenever you need combat, building, gathering, inventory, or exploration tools.',
-        'You can call send_chat in parallel with movement/gameplay actions (or inside batch_actions) so chat replies stay fast with minimal context.',
+        'Use batch_actions to send_chat and start a movement/gameplay action in one turn (send_chat never interrupts actions).',
+        'When an action will take more than a few seconds, send a short casual heads-up in the player\'s language via send_chat in the same turn (and pass background:true for long tasks) so the player is never left waiting in silence.',
     ];
     if (!personality) return lines.join('\n');
     lines.push('Bot personality loaded from ' + personality.source_file + ' (' + personality.name + '):');

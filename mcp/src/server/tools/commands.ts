@@ -4,10 +4,17 @@ import { commandsToToolSchemas } from '../../schemas/tools.js';
 import { agentParam, err, ok, type ToolContext } from './context.js';
 
 const DYNAMIC_DESCRIPTION_OVERRIDES: Record<string, string> = {
-    say: 'Send a brief, natural, human-like Minecraft chat message in the player\'s language. Never narrate coordinates, phase numbers, or robotic status dumps.',
-    givePlayer: 'Give items to a player. Pass items as {"oak_log": 16, "stone_axe": 1} (or item_name + num via run_command/batch_actions).',
+    say: 'Send a brief, natural Minecraft chat message (non-interrupting; prefer send_chat in core).',
+    goTo: 'Walk to a target. Pass target as {"player":"Name"} (or "Name"), {"block_loc":[x,y,z]} (or [x,y,z]), {"block_type":"oak_log"}, or {"entity_type":"cow"}. Optional closeness, no_dig.',
+    follow: 'Follow a player or entity. Pass target as {"player":"Name"} (or "Name") and seconds (e.g. 60 or -1 for continuous).',
+    stop: 'Stop the current movement or action immediately.',
+    moveAway: 'Step away from current position by distance blocks (default 4).',
+    attack: 'Attack a nearby entity. Pass target as {"entity_type":"zombie"} or {"entity_id":123}.',
+    givePlayer: 'Give items to a player. Pass player_name and items as {"oak_log": 16, "stone_axe": 1} (or item_name + num).',
+    putInChest: 'Deposit items into a nearby chest. Pass items as {"dirt": 1} (or item_name + num).',
+    takeFromChest: 'Take items from a nearby chest. Pass items as {"oak_log": 8} (or item_name + num).',
     craftRecipe: 'Craft a recipe and verify inventory increased (returns error if ingredients are missing or craft produced 0 items).',
-    collectBlocks: 'Gather blocks of a type. Auto-crafts and equips basic tools from carried materials when possible, or reports missing tools.',
+    collectBlocks: 'Gather blocks of a type. Pass type (e.g. "oak_log") and num. Auto-crafts/equips basic tools when carried materials allow.',
 };
 
 const batchItemSchema = z.object({
@@ -52,7 +59,7 @@ async function runBatchItem(bridge: any, item: any) {
             const r = await bridge.equipBestWeapon(item.agent);
             return r?.error ? { agent: item.agent, command: cmd, ok: false, error: r.error } : { agent: item.agent, command: cmd, ok: true, result: r };
         }
-        if (cmd === 'send_chat') {
+        if (cmd === 'send_chat' || cmd === 'say') {
             const msg = String(params.message ?? params.text ?? '');
             if (!msg) return { agent: item.agent, command: cmd, ok: false, error: 'send_chat requires params.message.' };
             const r = await bridge.sendChat(item.agent, msg);

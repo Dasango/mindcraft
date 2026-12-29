@@ -102,10 +102,15 @@ class MindServerProxy {
         this.socket.on('run-command', async (from, command, callback) => {
             try {
                 const built = buildCommand(command?.name, command?.params);
-                if (this.agent?.actions) this.agent.actions.lastActionStatus = null;
+                const isInstantChat = built.commandName === '!say';
+                if (!isInstantChat && this.agent?.actions) this.agent.actions.lastActionStatus = null;
                 const result = await this.agent.runUserCommand(from, built);
                 if (built.error) {
                     callback({ result: result ?? null, error: built.error });
+                    return;
+                }
+                if (isInstantChat) {
+                    callback({ result: result ?? 'ok', error: null });
                     return;
                 }
                 const status = this.agent?.actions?.lastActionStatus;

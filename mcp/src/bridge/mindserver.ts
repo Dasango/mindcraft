@@ -99,8 +99,8 @@ export class MindServerBridge {
         this.event_listeners = [];
         this.scenario_listeners = [];
         this.block_changes = new RecentBlockChanges({ max: 15, ttl_ms: 30000 });
-        this.chat_cadence = new ChatCadenceGuard({ minIntervalMs: options.chatMinIntervalMs ?? 1500, duplicateWindowMs: options.chatDuplicateWindowMs ?? 12000 });
-        this.log_poll_ms = options.logPollMs ?? 250;
+        this.chat_cadence = new ChatCadenceGuard({ minIntervalMs: options.chatMinIntervalMs ?? 400, duplicateWindowMs: options.chatDuplicateWindowMs ?? 12000 });
+        this.log_poll_ms = options.logPollMs ?? 50;
         this._chat_waiters = [];
         this._public_recent = new Map();
         this._chat_busy = new Set();
@@ -321,7 +321,7 @@ export class MindServerBridge {
                     ...(events.length ? { events } : {}),
                 };
             }
-            await sleep(120);
+            await sleep(30);
         }
         return { error: `No state has arrived for ${name} yet. Is it in game? Call bot_status to check.` };
     }
@@ -448,7 +448,7 @@ export class MindServerBridge {
                 return { sent: false, skipped: true, reason: gate.reason, wait_ms: gate.waitMs ?? 0, agent };
             }
         }
-        const res = await this.runCommand(agent, 'say', { message: text });
+        const res = await this.runCommand(agent, 'say', { message: text }, { _reflex: true });
         if (res?.error)
             return { error: res.error, agent };
         this._touchActivity(agent);
@@ -809,7 +809,7 @@ export class MindServerBridge {
         if (!found.length) {
             while (!found.length && !this._hasPendingUrgentEvents(initialTarget) && Date.now() < deadline) {
                 await new Promise((resolve: any) => {
-                    const t = setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now())));
+                    const t = setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now())));
                     this._chat_waiters.push(() => { clearTimeout(t); resolve(); });
                 });
                 this._pollSpawnLog();

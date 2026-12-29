@@ -212,11 +212,28 @@ export function sanitizeCommandParams(name: string, params: Record<string, unkno
             clean.recipe_name = rn;
         }
     }
+    if (name === 'goTo' || name === 'follow' || name === 'locate') {
+        if (typeof clean.target === 'string' && clean.target.trim()) {
+            clean.target = { player: clean.target.trim() };
+        } else if (Array.isArray(clean.target) && clean.target.length === 3 && clean.target.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+            clean.target = { block_loc: clean.target.map((v) => Math.floor(v as number)) };
+        } else if (!clean.target && typeof clean.player === 'string' && clean.player.trim()) {
+            clean.target = { player: clean.player.trim() };
+            delete clean.player;
+        } else if (!clean.target && typeof clean.x === 'number' && typeof clean.y === 'number' && typeof clean.z === 'number') {
+            clean.target = { block_loc: [Math.floor(clean.x), Math.floor(clean.y), Math.floor(clean.z)] };
+            delete clean.x;
+            delete clean.y;
+            delete clean.z;
+        }
+    }
     if (name === 'givePlayer') {
         if (!clean.player_name && typeof clean.player === 'string' && clean.player.trim()) {
             clean.player_name = clean.player.trim();
             delete clean.player;
         }
+    }
+    if (name === 'givePlayer' || name === 'putInChest' || name === 'takeFromChest' || name === 'discard') {
         if (!clean.items || typeof clean.items !== 'object' || Array.isArray(clean.items)) {
             const itemName = typeof clean.item_name === 'string' ? clean.item_name.trim()
                 : typeof clean.item === 'string' ? clean.item.trim() : '';
