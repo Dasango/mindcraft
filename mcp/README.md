@@ -77,13 +77,34 @@ claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-
 
 ---
 
-## 3. AI Agent Playbook (Live Loop)
+## 3. AI Agent Playbook (Single-Agent Live Loop)
 
-1. **Join:** Call `start_bot({ host: "127.0.0.1", port: <LAN_PORT>, username: "Mateo", auth: "offline" })` (or pass `lan_address: "host:port"`). Call with no args if the port is unknown — it returns a prompt to ask the user.
-2. **Speak naturally:** Use **`say`** to talk in Minecraft chat like a real human player (brief, casual, mirroring the player's language — never narrating coordinates, phase numbers, or robotic status dumps). **NEVER use `send_chat`** to speak (it injects a message *to* the bot as if a player spoke).
-3. **Loop on `wait_for_chat`:** Immediately call `wait_for_chat({ agent, timeout_ms: 50000 })` and keep looping until the user asks to stop:
-   - **Player message:** Execute with MCP tools, reply with `say`, return to `wait_for_chat`.
-   - **`woken_by_event: true`:** Wakes immediately on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, `bot_restarted`, `action_finished`, or `stalled_idle` with a compact structured payload so the bot never sits idle silently.
+Exactly **one** dedicated agent (e.g. a background subagent) drives Mateo in a continuous `wait_for_chat` loop until told to stop, while the main assistant stays free to chat with the user.
+
+### Shell-Only Harnesses (Persistent HTTP-to-MCP Bridge)
+If your agent reaches the PC through a shell rather than native stdio MCP, start **one** persistent bridge with Node 20.18.1 (keeps one stdio MCP connection alive with `MCP_KEEP_BOT_RUNNING=1`):
+
+```powershell
+C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe mcp\scripts\mcp-bridge.mjs --port 8765
+```
+
+Endpoints on `http://127.0.0.1:8765`:
+- `GET /health` — bridge liveness and MindServer port
+- `GET /tools` — currently enabled MCP tools and schemas
+- `POST /call` — `{"name":"wait_for_chat","args":{"agent":"Mateo","timeout_ms":50000}}`
+- `POST /shutdown` — clean shutdown of bridge and MCP client
+
+### Live Loop
+1. **Join:** Call `start_bot({ host: "127.0.0.1", port: <LAN_PORT>, username: "Mateo", auth: "offline" })` (or pass `lan_address: "host:port"`).
+2. **Speak naturally with `send_chat`:** `send_chat({ agent: "Mateo", message: "..." })` is in the core toolset, speaks publicly in Minecraft chat via `!say`, and **never interrupts** the bot's active movement or action. Mirror the player's language, keep replies brief and casual.
+3. **Reply and act in ONE turn:** Use `batch_actions` to send a `send_chat` line and run `goTo` / `follow` / `collectBlocks` / `execute_plan` concurrently in one round trip. For any task taking more than a few seconds, send a quick casual heads-up via `send_chat` in the same turn (with `background: true` on long actions).
+4. **First-try core call shapes:**
+   - `goTo`: `{ agent: "Mateo", target: { player: "Name" }, closeness: 2 }` (also accepts `target: "Name"`, `{ block_loc: [x, y, z] }`, or `[x, y, z]`)
+   - `follow`: `{ agent: "Mateo", target: { player: "Name" }, seconds: -1 }` (also accepts `target: "Name"`)
+   - `putInChest` / `givePlayer`: `{ agent: "Mateo", items: { oak_log: 6 } }` (also accepts `item_name` + `num`)
+5. **Loop on `wait_for_chat`:** Immediately call `wait_for_chat({ agent: "Mateo", timeout_ms: 50000 })` and keep looping until the user asks to stop (never leave Mateo in-game without an active listener):
+   - **Player message:** Reply + act in one `batch_actions` call, then immediately return to `wait_for_chat`.
+   - **`woken_by_event: true`:** Wakes immediately (~50 ms) on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, `bot_restarted`, `action_finished`, or `stalled_idle`. Damage reflexes react automatically with 0 LLM tokens (island/edge-aware short-hop evade or armed counterattack).
    - **`timed_out: true`:** Check `idle_hint` (`unfinished_plan`, `needs_recovery`, `night_outdoors`, or `free_to_propose_activity`). Act proactively or resume `wait_for_chat`.
 
 ---

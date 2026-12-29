@@ -1,23 +1,46 @@
 ﻿# AGENTS.md — MindCraft MCP Playbook for AI Agents
 
-## 1. AI Agent Quick Launch (Pure MCP)
+## 1. Single-Agent Runbook (One Dedicated Agent Controls Mateo)
 
 When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 52976"*):
 
-1. **Pure MCP mode:** Your AI agent harness (Codex, Claude Code, OpenCode, Cursor, Pi, etc.) is the brain.
+1. **One dedicated in-game agent:** Spawn **exactly one** dedicated background subagent to drive Mateo in a persistent `wait_for_chat` loop until told to stop. The main assistant stays free to talk with David and edit code locally in `D:\git\learning_case\mindcraft`. Never attach a second listener to the same bot (calling `wait_for_chat` from two places steals unread messages).
 2. **Never run `node main.js`** unless the user explicitly asks for legacy standalone MindCraft.
-3. **Node 20 LTS only (`v20.18.1`, never Node 22/24):** `npm install` at root, then `cd mcp && npm install && npm run build`.
-4. **Verify MCP tools (`start_bot`, `say`, `wait_for_chat`) are loaded first.** If not, do **not** run `mcp/server.js` from a shell; configure the harness (`~/.codex/config.toml`, `opencode.json`, `.mcp.json`) with `MCP_KEEP_BOT_RUNNING=1`, Node 20, and `MCP_VISION=0` for text-only harnesses (leave unset for vision-capable harnesses like Codex), then ask the user to reload.
+3. **Node 20 LTS only (`v20.18.1`, never Node 22/24):** prepend `C:\Users\Desk\.local\node-v20.18.1-win-x64` to `PATH`. Build with `cd mcp && npm install && npm run build`.
+4. **Connection mode:**
+   - **Native MCP harness** (Codex, Claude Code, OpenCode, Cursor, Pi): verify `start_bot`, `send_chat`, `wait_for_chat` are loaded via MCP config with `MCP_KEEP_BOT_RUNNING=1`.
+   - **Shell-only harness** (reaches the Windows PC via shell only): start **one** persistent HTTP-to-MCP bridge in the background:
+     ```powershell
+     C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe D:\git\learning_case\mindcraft\mcp\scripts\mcp-bridge.mjs --port 8765
+     ```
+     Then call `POST http://127.0.0.1:8765/call` with `{"name":"<tool>","args":{...}}` on every loop turn (`GET /health`, `GET /tools`, `POST /shutdown`). Never spawn a one-off `mcp/server.js` per command.
 5. **Join:** Call `start_bot({ username: "Mateo", host: "127.0.0.1", port: <PORT>, auth: "offline" })`.
-6. **Run the live loop:** Greet with `say`, then immediately loop on `wait_for_chat({ agent, timeout_ms: 50000 })` until the user explicitly asks to stop.
+6. **Run the live loop until told to stop:** Greet with `send_chat`, then immediately loop on `wait_for_chat({ agent: "Mateo", timeout_ms: 50000 })`. **Never end your turn or leave Mateo in-game without an active `wait_for_chat` listener.** On disconnect request, call `stop_bot` and (if using the bridge) `POST /shutdown`.
+
+### Exact First-Try Call Shapes (Core Tools)
+- **Speak (public chat, non-interrupting):** `send_chat({ agent: "Mateo", message: "..." })`
+- **Reply + Act in ONE round trip (preferred):**
+  ```json
+  {
+    "actions": [
+      { "agent": "Mateo", "command": "send_chat", "params": { "message": "..." } },
+      { "agent": "Mateo", "command": "goTo", "params": { "target": { "player": "Alejo28mil" }, "closeness": 2 } }
+    ]
+  }
+  ```
+- **Move:** `goTo({ agent: "Mateo", target: { player: "Alejo28mil" }, closeness: 2 })` (also accepts player name string `"Alejo28mil"`, `{ block_loc: [x, y, z] }`, or `[x, y, z]`)
+- **Follow:** `follow({ agent: "Mateo", target: { player: "Alejo28mil" }, seconds: -1 })` (also accepts `"Alejo28mil"`)
+- **Stop:** `stop({ agent: "Mateo" })`
+- **Items / Chests (load `inventory` skill first):** `putInChest({ agent: "Mateo", items: { dirt: 1 } })`, `givePlayer({ agent: "Mateo", player_name: "Alejo28mil", items: { oak_log: 6 } })` (also accepts `item_name` + `num`)
 
 ---
 
 ## 2. Live Gameplay Playbook (DO / DON'T)
 
 ### DO
-- **Use `say`** to speak in Minecraft chat like a real human player: brief, casual, natural, and always mirroring the player's language. Never narrate coordinates, phase numbers, or robotic status dumps.
-- **Use `batch_actions`** to coordinate 2–8 bots concurrently in a single tool call so no bot sits idle.
+- **Use `send_chat`** (in core, non-interrupting) to speak in Minecraft chat like a real human player: brief, casual, natural, and always mirroring the player's language. Never narrate coordinates, phase numbers, or robotic status dumps.
+- **Reply and act in ONE turn with `batch_actions`:** Whenever a player asks for something, pair `send_chat` with the movement/gameplay action inside a single `batch_actions` call.
+- **Keep the player informed on slow tasks:** When an action will take more than a few seconds (gathering, crafting, long walk, building), immediately send a short casual heads-up in the player's language via `send_chat` in the same `batch_actions` call (and pass `background: true` for long actions) so the player is never left guessing.
 - **Check `needs` in `get_state`** (only present when triggered, e.g. `low_hunger_no_food`, `low_health`, `partial_plan:<id>`) and verify `status`, `stopped_at_y`, and `missing_materials` on `execute_plan` before claiming any build or craft succeeded.
 - **Stay in the `wait_for_chat` loop** after every action/reply; on `timed_out`, inspect `idle_hint` (`unfinished_plan`, `needs_recovery`, `night_outdoors`, `free_to_propose_activity`) and act proactively instead of doing nothing.
 - **React immediately when `woken_by_event: true`:** `wait_for_chat` wakes in ~50–200 ms on `hurt`, `bot_died`, `respawn`, `bot_disconnected`, `bot_restarted` with a compact emergency payload, and automatically switches the toolset to `combat`.
