@@ -115,7 +115,7 @@ export class MindServerBridge {
             this._ensureLogTimer();
     }
     _createSocket() {
-        const socket = this._socket_factory(`http://localhost:${this.mindserver_port}`, { reconnection: false });
+        const socket = this._socket_factory(`http://localhost:${this.mindserver_port}`, { reconnection: false, auth: { mcp: true } });
         socket.on('agents-status', (agents: any) => {
             const next = Array.isArray(agents) ? agents : [];
             for (const a of this.agents) {
@@ -188,6 +188,13 @@ export class MindServerBridge {
             const kind = isNoiseText(text, null) ? 'noise' : chatM && chatM[1] !== agentName ? 'chat' : 'bot';
             this._pushInbox({ agent: agentName, from: chatM && chatM[1] !== agentName ? chatM[1] : agentName, text: chatM && chatM[1] !== agentName ? chatM[2] : text, kind });
             this.log(`[bot-output] ${agentName}: ${message}`);
+        });
+        socket.on('mcp-ui-input', (data: any) => {
+            if (!data || typeof data.agent !== 'string' || typeof data.text !== 'string' || !data.text.trim()) return;
+            if (!this.agents.some((a: any) => a.name === data.agent && a.in_game)) return;
+            const from = typeof data.from === 'string' && data.from ? data.from : 'ADMIN';
+            const item = this._pushInbox({ agent: data.agent, from, text: data.text, channel: 'ui', routed_to: [data.agent], heard_by: [data.agent], addressed: true, kind: 'player_chat' });
+            this._surfaceChat(item);
         });
         socket.on('connect', () => { socket.emit('listen-to-agents'); try { this.attachRunningLog(); } catch { } });
         socket.on('agent-disconnected', (agentName: any, detail: any) => {
@@ -784,6 +791,9 @@ export class MindServerBridge {
     _routeChat({ agent, channel, from, text }: any) {
         const now = Date.now();
         const kind = isNoiseText(text, from) ? 'noise' : 'player_chat';
+        if (kind === 'player_chat' && this.socket?.connected) {
+            this.socket.emit('mcp-ui-chat', { agent, from, text });
+        }
         if (channel === 'public') {
             const key = `public|${from}|${text}`;
             const prev = this._public_recent.get(key);
@@ -1837,7 +1847,7 @@ export class MindServerBridge {
             minecraft_version: minecraft_version ?? 'auto',
             init_message: '',
             load_memory: false,
-            render_bot_view: false,
+            render_bot_view: true,
             narrate_behavior: false,
         };
         const log_fd = openSync(log_path, 'w');
@@ -1935,7 +1945,7 @@ export class MindServerBridge {
                     profile: { name: username, model: { api: 'mock' } },
                     host, port, auth: resolved.auth,
                     minecraft_version: resolved.minecraft_version ?? 'auto',
-                    load_memory: false, init_message: '', render_bot_view: false, narrate_behavior: false,
+                    load_memory: false, init_message: '', render_bot_view: true, narrate_behavior: false,
                 });
                 if (created?.error)
                     return { status: 'error', error: `create-agent for ${username} failed: ${created.error}` };

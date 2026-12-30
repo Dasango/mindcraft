@@ -1,0 +1,165 @@
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+type Turn = { role: 'user' | 'assistant'; content: string; time: number };
+
+export function installUi(require: NodeJS.Require, root: string): void {
+    const { Server } = require('socket.io');
+    const proto = Server.prototype;
+    const attach = proto.attach;
+    const installed = new WeakSet<object>();
+
+    proto.attach = function (this: any, ...args: any[]) {
+        const result = attach.apply(this, args);
+        if (!installed.has(this)) {
+            installed.add(this);
+            wire(this, root);
+        }
+        return result;
+    };
+}
+
+function wire(io: any, root: string): void {
+    const agents = new Map<string, any>();
+    const controls = new Set<any>();
+    const viewers = new Set<any>();
+    const listening = new WeakSet<object>();
+    const conversations = new Map<string, Turn[]>();
+    const firehose = import(pathToFileURL(path.join(root, 'src/mindcraft/firehose.js')).href).catch(() => null);
+
+    const lastText = (agent: string): string => {
+        const last = conversations.get(agent)?.at(-1);
+        return last?.content ?? '';
+    };
+
+    const record = (agent: string, from: string, message: unknown, outgoing: boolean): void => {
+        if (typeof agent !== 'string' || message == null) return;
+        const content = String(message);
+        if (!content) return;
+        const turns = conversations.get(agent) ?? [];
+        const turn: Turn = {
+            role: outgoing ? 'assistant' : 'user',
+            content: outgoing ? content : from + ': ' + content,
+            time: Date.now(),
+        };
+        turns.push(turn);
+        if (turns.length > 100) turns.splice(0, turns.length - 100);
+        conversations.set(agent, turns);
+        for (const viewer of viewers) {
+            if (viewer.connected) viewer.emit('mcp-ui-message', agent, lastText(agent));
+        }
+        if (!outgoing) {
+            void firehose.then((module: any) => {
+                if (!module) return;
+                io.emit('firehose', module.logEvent(from, content));
+            }).catch(() => {});
+        }
+    };
+
+    const hasViewers = (): boolean => [...viewers].some(viewer => viewer.connected);
+    const control = (): any => [...controls].find(socket => socket.connected);
+
+    const enforceMcp = (settings: any, name?: string): void => {
+        if (!settings || typeof settings !== 'object') return;
+        if (settings.profile && typeof settings.profile === 'object') {
+            settings.profile.model = { api: 'mock' };
+            if (name) settings.profile.name = name;
+        }
+    };
+
+    io.on('connection', (socket: any) => {
+        const isControl = socket.handshake?.auth?.mcp === true;
+        if (isControl) controls.add(socket);
+        let agentName: string | null = null;
+
+        const emit = socket.emit;
+        socket.emit = function (this: any, event: any, ...args: any[]): any {
+            if (event === 'bot-view' && !viewers.has(this)) return true;
+            if (event === 'get-view-frame' && !hasViewers()) {
+                this.flags = {};
+                const callback = args[args.length - 1];
+                if (typeof callback === 'function') queueMicrotask(() => callback(null, { status: 'view loading' }));
+                return true;
+            }
+            return emit.call(this, event, ...args);
+        };
+
+        const dispatch = socket.dispatch;
+        socket.dispatch = function (this: any, event: any[]): any {
+            const [name, ...args] = event;
+            const callback = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
+
+            try {
+                if (name === 'connect-agent-process' || name === 'login-agent') {
+                    agentName = String(args[0]);
+                    agents.set(agentName, socket);
+                } else if (name === 'listen-to-agents') {
+                    if (listening.has(socket)) return;
+                    listening.add(socket);
+                    if (!isControl) viewers.add(socket);
+                } else if (name === 'bot-output') {
+                    record(args[0], args[0], args[1], true);
+                } else if (name === 'mcp-ui-chat') {
+                    if (isControl && args[0]) {
+                        const { agent, from, text } = args[0];
+                        if (typeof from === 'string') record(agent, from, text, false);
+                    }
+                    return;
+                } else if (name === 'get-mcp-ui') {
+                    const latest: Record<string, string> = {};
+                    for (const agent of conversations.keys()) latest[agent] = lastText(agent);
+                    callback?.({ enabled: true, latest });
+                    return;
+                } else if (!isControl && name === 'get-history') {
+                    const agent = args[0];
+                    const turns = conversations.get(agent);
+                    if (callback && turns?.length) {
+                        if (!agents.get(agent)?.connected) {
+                            callback({ turns, memory: '' });
+                            return;
+                        }
+                        const original = callback;
+                        event[event.length - 1] = (response: any) => {
+                            original({ ...(response?.error ? {} : response), turns: conversations.get(agent) ?? turns });
+                        };
+                    }
+                } else if (!isControl && name === 'send-message') {
+                    const target = control();
+                    if (target) {
+                        const [agent, data] = args;
+                        const text = typeof data?.message === 'string' ? data.message.replace(/[\r\n]+/g, ' ').trim() : '';
+                        const from = typeof data?.from === 'string' && data.from ? data.from : 'ADMIN';
+                        if (text && agents.get(agent)?.connected) {
+                            record(agent, from, text, false);
+                            target.emit('mcp-ui-input', { agent, from, text });
+                        }
+                        return;
+                    }
+                } else if (!isControl && name === 'set-agent-settings') {
+                    enforceMcp(args[1], args[0]);
+                } else if (!isControl && name === 'create-agent') {
+                    const settings = args[0];
+                    enforceMcp(settings);
+                    if (settings && typeof settings === 'object') {
+                        settings.render_bot_view ??= true;
+                        settings.narrate_behavior ??= false;
+                        settings.init_message ??= '';
+                        settings.allow_vision ??= true;
+                    }
+                } else if (name === 'destroy-agent') {
+                    conversations.delete(args[0]);
+                    agents.delete(args[0]);
+                }
+            } catch (error) {
+                console.error('MindServer UI integration error:', error);
+            }
+            return dispatch.call(this, event);
+        };
+
+        socket.on('disconnect', () => {
+            controls.delete(socket);
+            viewers.delete(socket);
+            if (agentName && agents.get(agentName) === socket) agents.delete(agentName);
+        });
+    });
+}

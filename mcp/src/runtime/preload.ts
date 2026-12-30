@@ -1,8 +1,13 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { installChatGuard } from './chat.js';
+import { installUi } from './ui.js';
+import { isMainThread } from 'node:worker_threads';
 
 const root = process.env.MINDCRAFT_MCP_ROOT;
+if (root && isMainThread && process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(root, 'main.js').toLowerCase()) {
+    installUi(createRequire(path.join(root, 'package.json')), root);
+}
 if (root) {
     const require = createRequire(path.join(root, 'package.json'));
     const chatPath = require.resolve('minecraft-protocol/src/client/chat.js');
