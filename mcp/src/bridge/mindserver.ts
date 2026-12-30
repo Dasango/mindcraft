@@ -1797,10 +1797,14 @@ export class MindServerBridge {
         }
         return kept;
     }
+    uiUrl(): string {
+        return 'http://localhost:' + this.mindserver_port;
+    }
     status(opts: any = {}) {
         const full = Boolean(opts?.full_log);
         return {
             mindserver_port: this.mindserver_port,
+            ui_url: this.uiUrl(),
             mindserver_connected: !!this.socket?.connected,
             spawned_by_mcp: !!this.child,
             pid: this.child?.pid ?? null,

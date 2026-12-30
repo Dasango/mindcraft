@@ -16,7 +16,8 @@ function argValue(flag, fallback) {
 
 const host = argValue('--host', process.env.MCP_BRIDGE_HOST ?? '127.0.0.1');
 const port = Number(argValue('--port', process.env.MCP_BRIDGE_PORT ?? '8765'));
-const mindserverPort = String(argValue('--mindserver-port', process.env.MINDSERVER_PORT ?? '8080'));
+const mindserverPort = String(argValue('--mindserver-port', process.env.MINDSERVER_PORT ?? process.env.MINDCRAFT_MINDSERVER_PORT ?? '8080'));
+const uiUrl = 'http://localhost:' + mindserverPort;
 const vision = argValue('--vision', process.env.MCP_VISION ?? '0');
 
 const transport = new StdioClientTransport({
@@ -54,7 +55,7 @@ async function shutdown(code = 0) {
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://' + host + ':' + port);
     if (req.method === 'GET' && url.pathname === '/health') {
-        sendJson(res, 200, { ok: true, host, port, mindserver_port: Number(mindserverPort), pid: process.pid });
+        sendJson(res, 200, { ok: true, host, port, mindserver_port: Number(mindserverPort), ui_url: uiUrl, pid: process.pid });
         return;
     }
     if (req.method === 'GET' && url.pathname === '/tools') {
@@ -101,6 +102,9 @@ const server = http.createServer(async (req, res) => {
             }
             const r = await client.callTool({ name, arguments: args }, undefined, { timeout });
             const text = (r.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+            if ((name === 'start_bot' || name === 'bot_status') && !r.isError && r.structuredContent?.status !== 'needs_input') {
+                process.stderr.write('MindServer UI: ' + (r.structuredContent?.ui_url ?? uiUrl) + '\n');
+            }
             sendJson(res, 200, {
                 ok: !r.isError,
                 isError: Boolean(r.isError),
@@ -117,5 +121,5 @@ process.on('SIGINT', () => { void shutdown(0); });
 process.on('SIGTERM', () => { void shutdown(0); });
 
 server.listen(port, host, () => {
-    process.stdout.write(JSON.stringify({ ready: true, host, port, mindserver_port: Number(mindserverPort), pid: process.pid }) + '\n');
+    process.stdout.write(JSON.stringify({ ready: true, host, port, mindserver_port: Number(mindserverPort), ui_url: uiUrl, pid: process.pid }) + '\n');
 });

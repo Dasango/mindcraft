@@ -9,7 +9,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
     const { bridge, brain, scenarios, register, registerDynamicTools } = ctx;
 
     register('start_bot', {
-        description: 'Start or reuse the Minecraft bot and join a LAN world ("Open to LAN" host:port). Call with no args if address is unknown.',
+        description: 'Start or reuse the Minecraft bot and join a LAN world ("Open to LAN" host:port). Call with no args if address is unknown. Returns ui_url, the MindServer web UI link to share with the user.',
         inputSchema: {
             lan_address: z.string().optional().describe('LAN host:port from Open to LAN.'),
             host: z.string().optional().describe('Server host (needs port).'),
@@ -28,11 +28,11 @@ export function registerLifecycleTools(ctx: ToolContext): void {
         if (res.status === 'error')
             return err(res.error);
         await registerDynamicTools();
-        return ok(res);
+        return ok({ ...res, ui_url: bridge.uiUrl() });
     }, 'core');
 
     register('bot_status', {
-        description: 'Bot process and in-game status plus compact log tail (pass full_log:true for full buffer).',
+        description: 'Bot process and in-game status, MindServer web UI link (ui_url), plus compact log tail (pass full_log:true for full buffer).',
         inputSchema: {
             full_log: z.boolean().optional(),
         },
@@ -43,7 +43,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
             agents = await bridge.listAgents();
         } catch { }
         const st = bridge.status({ full_log: Boolean(full_log) });
-        return ok({ ...st, agents: st.agents?.length ? st.agents : agents });
+        return ok({ ...st, ui_url: bridge.uiUrl(), agents: st.agents?.length ? st.agents : agents });
     }, 'core');
 
     register('stop_bot', {
