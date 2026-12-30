@@ -1064,7 +1064,7 @@ export class MindServerBridge {
         const ix = Math.floor(Number(x)), iy = Math.floor(Number(y)), iz = Math.floor(Number(z));
         const beforeRes = await this.runCommand(agent, 'blockAt', { x: ix, y: iy, z: iz }, { timeout_ms: 8000 });
         const block_before = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(beforeRes.result ?? ''))?.[1] ?? null;
-        const digRes = await this.runCommand(agent, 'placeBlockAt', { type: 'air', x: ix, y: iy, z: iz }, { timeout_ms });
+        const digRes = await this.runCommand(agent, 'placeBlockAt', { type: 'air', x: ix, y: iy, z: iz, pickup: true }, { timeout_ms });
         const afterRes = await this.runCommand(agent, 'blockAt', { x: ix, y: iy, z: iz }, { timeout_ms: 8000 });
         const block_after = /Block at \([^)]*\): ([a-z0-9_]+)/.exec(String(afterRes.result ?? ''))?.[1] ?? null;
         const isAir = (b: any) => b === 'air' || b === 'cave_air' || b === 'void_air';

@@ -248,7 +248,7 @@ export async function craftRecipe(bot, itemName, num=1) {
     if (!recipes || recipes.length === 0) {
         log(bot, `You do not have the resources to craft a ${itemName}. It requires: ${Object.entries(mc.getItemCraftingRecipes(itemName)[0][0]).map(([key, value]) => `${key}: ${value}`).join(', ')}.`);
         if (placedTable) {
-            await collectBlock(bot, 'crafting_table', 1);
+            await collectBlock(bot, 'crafting_table', 1, null, { allowBuilt: true });
         }
         return false;
     }
@@ -284,7 +284,7 @@ export async function craftRecipe(bot, itemName, num=1) {
         await syncInventory(bot);
         log(bot, `Crafting ${itemName} failed: ${err.message}. You have ${world.getInventoryCounts(bot)[itemName] || 0} ${itemName}.`);
         if (placedTable) {
-            await collectBlock(bot, 'crafting_table', 1);
+            await collectBlock(bot, 'crafting_table', 1, null, { allowBuilt: true });
         }
         return false;
     }
@@ -298,7 +298,7 @@ export async function craftRecipe(bot, itemName, num=1) {
     if(craftLimit.num<num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     if (placedTable) {
-        await collectBlock(bot, 'crafting_table', 1);
+        await collectBlock(bot, 'crafting_table', 1, null, { allowBuilt: true });
         await syncInventory(bot);
     }
 
@@ -659,6 +659,8 @@ export async function breakBlocks(bot, blocks) {
         return null;
     };
     const tempScaffolds = [];
+    const brokenBefore = new Set();
+    let pendingDrops = [];
     let broken = 0;
     let skipped = 0;
     let failed = 0;
@@ -674,12 +676,33 @@ export async function breakBlocks(bot, blocks) {
                 if (errors.length < 5) errors.push(`invalid entry ${JSON.stringify(entry)}`);
                 continue;
             }
-            const existing = bot.blockAt(Vec3(x, y, z));
+            let existing = bot.blockAt(Vec3(x, y, z));
+            const coordinate = [x, y, z].join(',');
+            if (process.env.MINDCRAFT_MCP_ROOT && brokenBefore.has(coordinate)) {
+                const until = Date.now() + 2000;
+                while (existing && emptyNames.has(existing.name) && Date.now() < until && !bot.interrupt_code) {
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                    existing = bot.blockAt(Vec3(x, y, z));
+                }
+            }
             if (!existing || emptyNames.has(existing.name)) {
                 skipped++;
                 continue;
             }
+            const dropRecord = await brokenDropRecord(bot, x, y, z);
             let ok = await breakBlockAt(bot, x, y, z, { no_dig: true });
+            if (dropRecord) {
+                const current = bot.blockAt(Vec3(x, y, z));
+                if (ok || !current || current.name !== existing.name) {
+                    brokenBefore.add(coordinate);
+                    pendingDrops.push(dropRecord);
+                    if (pendingDrops.length >= 4 && !bot.interrupt_code) {
+                        const chunk = pendingDrops;
+                        pendingDrops = [];
+                        await collectBrokenDrops(bot, chunk);
+                    }
+                }
+            }
             if (!ok && !bot.interrupt_code) {
                 const still = bot.blockAt(Vec3(x, y, z));
                 const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
@@ -727,6 +750,7 @@ export async function breakBlocks(bot, blocks) {
             try { await bot.dig(curBlk, true); } catch {}
         }
     }
+    if (pendingDrops.length && !bot.interrupt_code) await collectBrokenDrops(bot, pendingDrops);
     bot.output = '';
     const parts = [`breakBlocks: broken=${broken} skipped=${skipped} failed=${failed} total=${list.length}`];
     if (bot.interrupt_code) parts.push('interrupted=true');
@@ -797,7 +821,7 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
     if (!furnace) return false;
     const leave = async () => {
         try { await bot.closeWindow(furnace); } catch (err) {}
-        if (placedFurnace) await collectBlock(bot, 'furnace', 1);
+        if (placedFurnace) await collectBlock(bot, 'furnace', 1, null, { allowBuilt: true });
         return false;
     };
     const itemId = mc.getItemId(itemName);
@@ -910,7 +934,7 @@ export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
     await syncInventory(bot);
 
     if (placedFurnace) {
-        await collectBlock(bot, 'furnace', 1);
+        await collectBlock(bot, 'furnace', 1, null, { allowBuilt: true });
     }
     if (total === 0) {
         log(bot, `Failed to smelt ${itemName}.`);
@@ -2627,7 +2651,57 @@ function reserveBlocks(bot, names, minutes = 5) {
     }
 }
 
-export async function collectBlock(bot, blockType, num=1, exclude=null) {
+let miningModule = null;
+async function miningRuntime(bot) {
+    if (!process.env.MINDCRAFT_MCP_ROOT) return null;
+    miningModule ??= await import('../../../mcp/dist/runtime/mining.js');
+    miningModule.installMining(bot);
+    return miningModule;
+}
+const miningDeps = { pf, goToGoal, safeStandAt, log, equip: async (bot, block) => {
+    const tool = bot.tool;
+    if (!tool?.getDigTime) return equipBestToolForBlock(bot, block);
+    const items = [...bot.inventory.items()];
+    if (bot.heldItem && !items.includes(bot.heldItem)) items.push(bot.heldItem);
+    let best = null;
+    let bestTime = Infinity;
+    for (const item of items) {
+        if (!block.canHarvest(item.type)) continue;
+        const time = tool.getDigTime(block, item);
+        if (time < bestTime) {
+            best = item;
+            bestTime = time;
+        }
+    }
+    if (!best) return equipBestToolForBlock(bot, block);
+    const held = bot.heldItem;
+    if (held && block.canHarvest(held.type) && tool.getDigTime(block, held) <= bestTime) return;
+    await bot.equip(best, 'hand');
+} };
+
+export async function collectBlock(bot, blockType, num=1, exclude=null, options={}) {
+    const rt = await miningRuntime(bot);
+    if (!rt || num < 1) return collectScatteredBlocks(bot, blockType, num, exclude);
+    if (options.location) return rt.mineLocation(bot, blockType, num, options.location, miningDeps);
+    const types = blockType === 'cobblestone' ? ['cobblestone'] : [blockType];
+    if (!options.allowBuilt && blockType !== 'water' && blockType !== 'lava') {
+        const generator = rt.findGenerator(bot, types);
+        if (generator) {
+            const p = generator.position;
+            return rt.mineLocation(bot, blockType, num, [p.x, p.y, p.z], miningDeps);
+        }
+    }
+    const previous = bot._mcpCollectProtection;
+    bot._mcpCollectProtection = options.allowBuilt ? null : rt;
+    try {
+        return await rt.withSafeMiningPaths(bot, true, !!options.allowBuilt,
+            () => rt.withDirectMining(bot, miningDeps, () => collectScatteredBlocks(bot, blockType, num, exclude)));
+    } finally {
+        bot._mcpCollectProtection = previous;
+    }
+}
+
+async function collectScatteredBlocks(bot, blockType, num=1, exclude=null) {
     /**
      * Collect one of the given block type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -2719,6 +2793,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     const wanted = (block) => {
         if (!block || !blocktypes.includes(block.name)) return false;
         if (!block.position) return true; // the search first asks about each kind of block, then about each block
+        if (bot._mcpCollectProtection?.protectedBlock(bot, block)) { protected_skipped.add(block.position.toString()); return false; }
         if (crop && !isRipe(block)) { unripe++; return false; }
         if (failures_at[block.position.toString()] >= 2) return false;
         if (exclude?.some(position => block.position.x === position.x && block.position.y === position.y && block.position.z === position.z)) return false;
@@ -2731,6 +2806,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     // searching 64 blocks around takes half a second when there are few of the blocks, so the nearest are looked up
     // once and used up, each judged again as the world is when its turn comes
     let found = [];
+    const protected_skipped = new Set();
 
     // (y2b) a field is not walked plant by plant. From where the first plant was taken, the ripe ones within reach
     // are broken one after another (a crop breaks at a touch), as many as are still asked for, and what they
@@ -2797,6 +2873,15 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         pending = [];
         if (drops.length === 0 || bot.interrupt_code) return;
         const had = have();
+        if (process.env.MINDCRAFT_MCP_ROOT && miningModule) {
+            await miningModule.safePickup(bot, miningDeps, { names: drop_names, radius: 8, waitMs: 100 });
+            const missing = drops.filter(entity => entity.isValid).length;
+            if (missing > 0 && !bot.interrupt_code) {
+                lost += missing;
+                log(bot, 'Left ' + missing + ' dropped ' + blockType + ' lying: no safe way to pick them up.');
+            }
+            return have() - had;
+        }
         try {
             await bot.collectBlock.collect(drops);
         } catch (err) { /* one out of reach: the rest of the request goes on */ }
@@ -2819,6 +2904,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     for (const entity of isLiquid ? [] : Object.values(bot.entities)) {
         if (entity.name !== 'item' || drops_tried.has(entity.id) || entity.position.distanceTo(bot.entity.position) > 8) continue;
         if (!drop_names.has(entity.getDroppedItem?.()?.name)) continue;
+        if (miningModule?.itemOnUnsafeGround(bot, entity, miningDeps)) continue;
         if ([0, -1].some(dy => bot.blockAt(entity.position.offset(0, dy, 0))?.name === 'lava')) continue;
         drops_tried.add(entity.id);
         pending.push(entity);
@@ -2889,7 +2975,8 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         }
         if (blocks.length === 0 && lying() > 0) await fetchLying();
         if (blocks.length === 0) {
-            // before giving up, pick up any dropped wanted items left behind (e.g. after surfacing for air)
+            if (protected_skipped.size > 0)
+                log(bot, protected_skipped.size + ' ' + blockType + ' blocks were left alone because they are bridges or were placed by a player or bot. Ask the player before breaking them; use allow_built only with permission, or mine an exact location.');
             if (!isLiquid && gained() < num && !bot.interrupt_code) {
                 const triedDrops = new Set();
                 const droppedName = (e) => {
@@ -2908,7 +2995,11 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                     if (!drop) break;
                     triedDrops.add(drop.id);
                     try {
-                        await bot.collectBlock.collect(drop);
+                        if (process.env.MINDCRAFT_MCP_ROOT && miningModule) {
+                            await miningModule.safePickup(bot, miningDeps, { names: drop_names, center: drop.position, radius: 1, budgetMs: 4000 });
+                        } else {
+                            await bot.collectBlock.collect(drop);
+                        }
                     } catch (err) {
                         if (bot.interrupt_code) break;
                     }
@@ -3239,6 +3330,12 @@ export async function pickupNearbyItems(bot) {
      * @example
      * await skills.pickupNearbyItems(bot);
      **/
+    const rt = await miningRuntime(bot);
+    if (rt) {
+        const picked = await rt.safePickup(bot, miningDeps);
+        log(bot, 'Picked up ' + picked + ' items.');
+        return true;
+    }
     const distance = 8;
     const out_of_reach = new Set();
     const inOrOverLava = (pos) => [0, -1].some(dy => bot.blockAt(pos.offset(0, dy, 0))?.name === 'lava');
@@ -3283,6 +3380,38 @@ export async function pickupNearbyItems(bot) {
     return true;
 }
 
+
+export async function collectBrokenDrops(bot, positions) {
+    const rt = await miningRuntime(bot);
+    if (!rt || bot.interrupt_code || positions.length === 0) return;
+    let first = true;
+    const remaining = [...positions];
+    while (remaining.length && !bot.interrupt_code) {
+        const entry = remaining.shift();
+        const names = new Set(entry.names);
+        await rt.safePickup(bot, miningDeps, { names, center: entry.center, radius: 4, waitMs: first ? 250 : 0, budgetMs: 5000 });
+        first = false;
+        for (let i = remaining.length - 1; i >= 0; i--) {
+            if (remaining[i].center.distanceTo(entry.center) <= 3) remaining.splice(i, 1);
+        }
+    }
+}
+
+export async function brokenDropRecord(bot, x, y, z) {
+    const rt = await miningRuntime(bot);
+    if (!rt) return null;
+    const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+    const block = bot.blockAt(pos);
+    if (!block) return null;
+    return { names: rt.dropNames(bot, [block.name]), center: pos.offset(0.5, 0.5, 0.5), done: false };
+}
+
+export async function breakAndPickup(bot, x, y, z) {
+    const record = await brokenDropRecord(bot, x, y, z);
+    const ok = await breakBlockAt(bot, x, y, z, { no_dig: true });
+    if (ok && record && !bot.interrupt_code) await collectBrokenDrops(bot, [record]);
+    return ok;
+}
 
 export async function breakBlockAt(bot, x, y, z, { no_dig = false } = {}) {
     /**
@@ -6052,7 +6181,9 @@ export async function followPlayer(bot, username, distance=4, seconds=-1) {
 export async function itemToCollect(bot, memory, wait = 2) {
     const tried = memory.tried ?? (memory.tried = new Map());
     if (tried.size > 200) tried.clear();
-    const item = world.getNearestEntityWhere(bot, entity => entity.name === 'item' && Date.now() - (tried.get(entity.id) ?? 0) > 120000, 8);
+    const rt = await miningRuntime(bot);
+    const item = world.getNearestEntityWhere(bot, entity => entity.name === 'item' && Date.now() - (tried.get(entity.id) ?? 0) > 120000 &&
+        (!rt || !rt.itemOnUnsafeGround(bot, entity, miningDeps)), 8);
     if (item && item !== memory.prev_item && await world.isClearPath(bot, item) && bot.inventory.emptySlotCount() > 1) {
         if (memory.noticed_at === undefined || memory.noticed_at === -1) memory.noticed_at = Date.now();
         if (Date.now() - memory.noticed_at > wait * 1000) {

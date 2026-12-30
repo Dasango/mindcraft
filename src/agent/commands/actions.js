@@ -3,6 +3,7 @@ import * as moves from '../library/moves.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
+import { targetParam } from './target.js';
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
     let actionLabel = null;  // Will be set on first use
@@ -311,10 +312,12 @@ export const actionsList = [
         description: 'Collect the nearest blocks of a given type.',
         params: {
             'type': { type: 'BlockName', description: 'The block type to collect.' },
-            'num': { type: 'int', description: 'The number of blocks to collect.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
+            'num': { type: 'int', description: 'The number of blocks to collect.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
+            'at': targetParam({ accepts: ['block_loc'], optional: true, description: 'Mine only this exact location and wait for it to regenerate if it is a generator. Num is the number of picked-up items.' }),
+            'allow_built': { type: 'boolean', description: 'Allow collecting bridges and blocks placed by players or bots. Only when the player explicitly permits it.', optional: true, default: false }
         },
-        perform: runAsAction(async (agent, type, num) => {
-            return await skills.collectBlock(agent.bot, type, num);
+        perform: runAsAction(async (agent, type, num, at, allow_built) => {
+            return await skills.collectBlock(agent.bot, type, num, null, { location: at?.block_loc, allowBuilt: !!allow_built });
         }, false, 10) // 10 minute timeout
     },
     {
@@ -372,9 +375,11 @@ export const actionsList = [
             'x': { type: 'int', description: 'x coordinate' },
             'y': { type: 'int', description: 'y coordinate' },
             'z': { type: 'int', description: 'z coordinate' },
-            'facing': { type: 'string', description: 'Optional direction the block should face (north, south, east, west), for stairs and other directional blocks.', optional: true, default: null }
+            'facing': { type: 'string', description: 'Optional direction the block should face (north, south, east, west), for stairs and other directional blocks.', optional: true, default: null },
+            'pickup': { type: 'boolean', description: 'When breaking a block, pick up its drops from safe dry ground.', optional: true, default: false }
         },
-        perform: runAsAction(async (agent, type, x, y, z, facing) => {
+        perform: runAsAction(async (agent, type, x, y, z, facing, pickup) => {
+            if (type === 'air' && pickup) return await skills.breakAndPickup(agent.bot, x, y, z);
             return await skills.placeBlock(agent.bot, type, x, y, z, 'bottom', true, facing);
         })
     },

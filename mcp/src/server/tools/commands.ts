@@ -14,7 +14,7 @@ const DYNAMIC_DESCRIPTION_OVERRIDES: Record<string, string> = {
     putInChest: 'Deposit items into a nearby chest. Pass items as {"dirt": 1} (or item_name + num).',
     takeFromChest: 'Take items from a nearby chest. Pass items as {"oak_log": 8} (or item_name + num).',
     craftRecipe: 'Craft a recipe and verify inventory increased (returns error if ingredients are missing or craft produced 0 items).',
-    collectBlocks: 'Gather blocks of a type. Pass type (e.g. "oak_log") and num. Auto-crafts/equips basic tools when carried materials allow.',
+    collectBlocks: 'Gather blocks of a type and pick up drops safely on dry ground. Pass type (e.g. "oak_log") and num. Automatically prefers a nearby generator. For a player-designated generator or location use at: {block_loc:[x,y,z]}; one call mines the whole count there. Skips bridges and placed blocks unless allow_built: true, which requires the explicit permission of the player.',
 };
 
 const batchItemSchema = z.object({

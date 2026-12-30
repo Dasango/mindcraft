@@ -173,6 +173,11 @@ export function initBot(username) {
     bot.once('login', matchServerHitbox);
     bot.once('spawn', matchServerHitbox);
     bot.once('login', () => useVersion(bot.version));
+    if (process.env.MINDCRAFT_MCP_ROOT) {
+        bot.once('login', () => {
+            import('../../mcp/dist/runtime/mining.js').then(runtime => runtime.installMining(bot)).catch(err => console.error(err));
+        });
+    }
 
     return bot;
 }
