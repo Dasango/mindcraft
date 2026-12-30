@@ -1,8 +1,10 @@
-﻿# AGENTS.md — MindCraft MCP Playbook for AI Agents
+# AGENTS.md — MindCraft MCP Playbook for AI Agents
 
 ## 1. Single-Agent Runbook (One Dedicated Agent Controls Mateo)
 
 When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 52976"*):
+
+**Required for every agent:** When David asks any assistant to join his Minecraft world, the main assistant sends **exactly one** dedicated subagent into the world to run Mateo in a persistent `wait_for_chat` loop. The main assistant stays free to chat with David and gives him the MindServer UI link right away (default: [http://localhost:8080](http://localhost:8080), or the configured `MINDSERVER_PORT`) so he can watch the bots. `start_bot` and `bot_status` return this link as `ui_url`; the HTTP bridge also prints it and exposes it at `GET /health`. The main assistant can read the health endpoint without consuming chat; it must never call `wait_for_chat` for the same bot.
 
 1. **One dedicated in-game agent:** Spawn **exactly one** dedicated background subagent to drive Mateo in a persistent `wait_for_chat` loop until told to stop. The main assistant stays free to talk with David and edit code locally in `D:\git\learning_case\mindcraft`. Never attach a second listener to the same bot (calling `wait_for_chat` from two places steals unread messages).
 2. **Never run `node main.js`** unless the user explicitly asks for legacy standalone MindCraft.
@@ -14,7 +16,7 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
      C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe D:\git\learning_case\mindcraft\mcp\scripts\mcp-bridge.mjs --port 8765
      ```
      Then call `POST http://127.0.0.1:8765/call` with `{"name":"<tool>","args":{...}}` on every loop turn (`GET /health`, `GET /tools`, `POST /shutdown`). Never spawn a one-off `mcp/server.js` per command.
-5. **Join:** Call `start_bot({ username: "Mateo", host: "127.0.0.1", port: <PORT>, auth: "offline" })`.
+5. **Join:** Call `start_bot({ username: "Mateo", host: "127.0.0.1", port: <PORT>, auth: "offline" })`. The result includes `ui_url`; make sure David has received that link.
 6. **Run the live loop until told to stop:** Greet with `send_chat`, then immediately loop on `wait_for_chat({ agent: "Mateo", timeout_ms: 50000 })`. **Never end your turn or leave Mateo in-game without an active `wait_for_chat` listener.** On disconnect request, call `stop_bot` and (if using the bridge) `POST /shutdown`.
 
 ### Exact First-Try Call Shapes (Core Tools)

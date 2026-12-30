@@ -79,7 +79,10 @@ claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-
 
 ## 3. AI Agent Playbook (Single-Agent Live Loop)
 
-Exactly **one** dedicated agent (e.g. a background subagent) drives Mateo in a continuous `wait_for_chat` loop until told to stop, while the main assistant stays free to chat with the user.
+When David asks any assistant to join his Minecraft world, the main assistant sends **exactly one** dedicated subagent into the world to run Mateo in a persistent `wait_for_chat` loop. The main assistant stays free to chat with David and gives him the MindServer UI link right away (default: [http://localhost:8080](http://localhost:8080), or the configured `MINDSERVER_PORT`) so he can watch the bots. `start_bot` and `bot_status` return this link as `ui_url`; the HTTP bridge also prints it and exposes it at `GET /health`. The main assistant can read the health endpoint without consuming chat; it must never call `wait_for_chat` for the same bot.
+
+### Watch the bots
+MCP uses MindCraft's existing MindServer web UI on the same port as MindServer. It shows connected bots, live state, inventory, camera view, and conversation. Camera frames stream only while a browser is watching the dashboard. Messages typed into the dashboard are delivered to the dedicated MCP agent through `wait_for_chat`. The dashboard is available while the MCP-managed MindServer is running.
 
 ### Shell-Only Harnesses (Persistent HTTP-to-MCP Bridge)
 If your agent reaches the PC through a shell rather than native stdio MCP, start **one** persistent bridge with Node 20.18.1 (keeps one stdio MCP connection alive with `MCP_KEEP_BOT_RUNNING=1`):
@@ -89,13 +92,13 @@ C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe mcp\scripts\mcp-bridge.mjs -
 ```
 
 Endpoints on `http://127.0.0.1:8765`:
-- `GET /health` — bridge liveness and MindServer port
+- `GET /health` — bridge liveness, MindServer port, and `ui_url`
 - `GET /tools` — currently enabled MCP tools and schemas
 - `POST /call` — `{"name":"wait_for_chat","args":{"agent":"Mateo","timeout_ms":50000}}`
 - `POST /shutdown` — clean shutdown of bridge and MCP client
 
 ### Live Loop
-1. **Join:** Call `start_bot({ host: "127.0.0.1", port: <LAN_PORT>, username: "Mateo", auth: "offline" })` (or pass `lan_address: "host:port"`).
+1. **Join:** Call `start_bot({ host: "127.0.0.1", port: <LAN_PORT>, username: "Mateo", auth: "offline" })` (or pass `lan_address: "host:port"`). Give David the returned `ui_url` right away.
 2. **Speak naturally with `send_chat`:** `send_chat({ agent: "Mateo", message: "..." })` is in the core toolset, speaks publicly in Minecraft chat via `!say`, and **never interrupts** the bot's active movement or action. Speak English by default and switch language only when the player clearly writes in another language; keep replies brief and casual.
 3. **Reply and act in ONE turn:** Use `batch_actions` to send a `send_chat` line and run `goTo` / `follow` / `collectBlocks` / `execute_plan` concurrently in one round trip. For any task taking more than a few seconds, send a quick casual heads-up via `send_chat` in the same turn (with `background: true` on long actions).
 4. **First-try core call shapes:**
@@ -191,7 +194,7 @@ mcp/server.js ──▶ mcp/src/server/main.ts
 | `MINECRAFT_HOST` / `MINECRAFT_PORT` | unset | Optional default LAN host/port (note: LAN port changes each time you re-open to LAN). |
 | `MINDCRAFT_USERNAME` | `andy` | Default bot username (3–16 chars). |
 | `MINDCRAFT_NODE_EXE` | auto | Explicit Node 20 `node.exe` path for spawning the bot. |
-| `MINDSERVER_PORT` | `8080` | Local MindServer socket.io port. |
+| `MINDSERVER_PORT` | `8080` | Local MindServer socket.io port and web UI at `http://localhost:<port>`. |
 
 ---
 
