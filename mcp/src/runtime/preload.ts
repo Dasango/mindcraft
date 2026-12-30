@@ -11,7 +11,14 @@ if (root) {
     if (cached) {
         cached.exports = function (client: any, options: any) {
             const value = original(client, options);
-            installChatGuard(client);
+            installChatGuard(client, version => {
+                try {
+                    const type = require('minecraft-data')(version)?.protocol?.play?.toServer?.types?.packet_chat_command_signed;
+                    return type?.[1]?.some((field: any) => field.name === 'checksum' && field.type === 'i8') ?? false;
+                } catch {
+                    return false;
+                }
+            });
             return value;
         };
     }

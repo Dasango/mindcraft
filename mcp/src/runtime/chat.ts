@@ -47,7 +47,7 @@ export function sanitizeChat(message: unknown): string[] {
 
 const installed = Symbol.for('mindcraft.mcp.chat');
 
-export function installChatGuard(client: any): void {
+export function installChatGuard(client: any, signedCommandChecksum: (version: string) => boolean = () => false): void {
     if (!client || typeof client._signedChat !== 'function' || client[installed]?.original === client._signedChat) return;
     const original = client._signedChat;
     const queue: Array<{ message: string; options: any }> = [];
@@ -73,7 +73,7 @@ export function installChatGuard(client: any): void {
                 const seen = orderedSeen(client._lastSeenMessages);
                 if (seen) {
                     let checksum = checksumOf(seen);
-                    if (name === 'chat_command_signed' && checksum > 127) checksum -= 256;
+                    if (name === 'chat_command_signed' && checksum > 127 && signedCommandChecksum(client.version)) checksum -= 256;
                     data = { ...data, checksum };
                 }
             }
