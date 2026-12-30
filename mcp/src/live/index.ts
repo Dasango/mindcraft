@@ -145,7 +145,9 @@ const DISCONNECT_EXPLAIN: Array<[RegExp, string]> = [
     [/multiplayer\.disconnect\.kicked|kicked by an operator|\/kick/i, 'kicked by an operator (/kick)'],
     [/idling|idle/i, 'kicked for being idle too long'],
     [/flying|invalid_player_movement|moved too quickly|moved wrongly|speed/i, 'kicked by the server for invalid movement (flying / moving too fast)'],
-    [/spam|chat/i, 'kicked for chat spam'],
+    [/chat_validation_failed|out_of_order_chat|unsigned_chat|checksum mismatch/i, 'the server rejected chat message validation'],
+    [/illegal_characters/i, 'the server rejected illegal characters in chat'],
+    [/spam/i, 'kicked for chat spam'],
     [/outdated|version mismatch|incompatible/i, 'Minecraft version mismatch between bot and world'],
     [/server is full|server_full/i, 'the server is full'],
 ];

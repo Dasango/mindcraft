@@ -4,6 +4,7 @@ import { spawn, execSync } from 'node:child_process';
 import { existsSync, statSync, openSync, closeSync, readSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import { io } from 'socket.io-client';
 import { BotStore } from '../store/index.js';
@@ -39,6 +40,9 @@ export class MindServerBridge {
     child_info: any;
     _spawned_username: string | null;
     _pending_disconnect: any = null;
+    _disconnect_flushers = new Map<string, () => void>();
+    _restart_seen = new Map<string, number>();
+    _disconnect_reported = new Map<string, number>();
     store: BotStore;
     inbox: any[];
     events: any[];
@@ -116,14 +120,28 @@ export class MindServerBridge {
             const next = Array.isArray(agents) ? agents : [];
             for (const a of this.agents) {
                 const now_a = next.find((x: any) => x.name === a.name);
-                if (a.in_game && (!now_a || !now_a.in_game)) {
+                if (a.in_game && (!now_a || !now_a.in_game) && Date.now() - (this._disconnect_reported.get(a.name) ?? -Infinity) < 15000) {
+                    this._disconnect_reported.delete(a.name);
                     this._failRunningJobs(a.name, 'bot_disconnected');
-                    const t = setTimeout(() => {
+                } else if (a.in_game && (!now_a || !now_a.in_game)) {
+                    this._failRunningJobs(a.name, 'bot_disconnected');
+                    let emitted = false;
+                    const emitDisconnect = () => {
+                        if (emitted) return;
+                        emitted = true;
+                        clearTimeout(t);
+                        if (this._disconnect_flushers.get(a.name) === emitDisconnect) this._disconnect_flushers.delete(a.name);
                         const why = this._takeDisconnectReason();
                         this._pushEvent('bot_disconnected', a.name, why ? { detail: why.reason, raw: why.raw } : { detail: 'left the game (no reason in the log)' });
-                    }, this.disconnect_wait_ms ?? 2500);
+                    };
+                    const t = setTimeout(emitDisconnect, this.disconnect_wait_ms ?? 2500);
+                    this._disconnect_flushers.get(a.name)?.();
+                    this._disconnect_flushers.set(a.name, emitDisconnect);
                     t.unref?.();
                 }
+            }
+            for (const a of next) {
+                if (a.in_game) this._disconnect_reported.delete(a.name);
             }
             this.agents = this._applyStopped(next);
         });
@@ -694,8 +712,27 @@ export class MindServerBridge {
         const agent_names = new Set([...this.agents.map((a: any) => a.name), this._spawned_username].filter(Boolean));
         for (const raw of text.split('\n')) {
             const line = raw.replace(/\r$/, '');
-            if (/Agent process restarted|Infinite action loop detected|Restarting agent/i.test(line)) {
+            if (/^(?:Restarting agent(?:\.{3}|:\s*.*)?|Agent process restarted(?: for .*)?|Infinite action loop detected.*)$/i.test(line.trim())) {
                 const target = [...agent_names].find((n: any) => line.includes(String(n))) ?? this._spawned_username ?? this.defaultAgentName() ?? null;
+                const pending = this._pending_disconnect && Date.now() - this._pending_disconnect.at <= 15000;
+                if (pending && target) {
+                    const flush = this._disconnect_flushers.get(target);
+                    if (flush) flush();
+                    else {
+                        const why = this._takeDisconnectReason();
+                        if (why) {
+                            this._disconnect_reported.set(target, Date.now());
+                            this._pushEvent('bot_disconnected', target, { detail: why.reason, raw: why.raw });
+                        }
+                    }
+                }
+                const key = String(target);
+                const now = Date.now();
+                if (/^Agent process restarted/i.test(line.trim()) && now - (this._restart_seen.get(key) ?? -Infinity) < 120000) {
+                    this._restart_seen.delete(key);
+                    continue;
+                }
+                if (/^Restarting agent/i.test(line.trim())) this._restart_seen.set(key, now);
                 this._failRunningJobs(target, 'bot_restarted');
                 this._pushEvent('bot_restarted', target, { detail: line.trim().slice(0, 200) });
                 found++;
@@ -1806,9 +1843,14 @@ export class MindServerBridge {
         const log_fd = openSync(log_path, 'w');
         const node_path = resolveBotNode(process.execPath, process.version, this.env);
         const keep_alive = this.env.MCP_KEEP_BOT_RUNNING === '1';
+        const preload = fileURLToPath(new URL('../runtime/preload.js', import.meta.url));
+        const runtimeEnv: Record<string, string> = existsSync(preload) ? {
+            MINDCRAFT_MCP_ROOT: repo_root,
+            NODE_OPTIONS: [this.env.NODE_OPTIONS, '--import=' + JSON.stringify(pathToFileURL(preload).href)].filter(Boolean).join(' '),
+        } : {};
         const child = spawn(node_path, ['main.js'], {
             cwd: repo_root,
-            env: { ...this.env, SETTINGS_JSON: JSON.stringify(settings) },
+            env: { ...this.env, ...runtimeEnv, SETTINGS_JSON: JSON.stringify(settings) },
             stdio: ['ignore', log_fd, log_fd],
             windowsHide: true,
             detached: keep_alive,
