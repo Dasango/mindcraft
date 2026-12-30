@@ -175,6 +175,7 @@ export async function approachPlayer(bot: any, username: string, closeness: numb
     if (reached()) {
         const p = player().position;
         try { await bot.lookAt(p.offset(0, player().height ?? 1.6, 0), true); } catch {}
+        bot._mcpApproachedPlayer = { username, at: Date.now(), position: bot.entity.position.clone() };
         deps.log(bot, 'You are right next to ' + username + '.');
         return true;
     }

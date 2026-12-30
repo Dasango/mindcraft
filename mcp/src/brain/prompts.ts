@@ -27,6 +27,7 @@ export const COMPACT_PLANNER_RULES: readonly string[] = [
     'Delivery: collect/craft if missing, goTo the player, then givePlayer. Never repeat a handover already done.',
     'Come to a player: goTo with {"target":{"player":"<name>"},"precise":true,"closeness":0}; use closeness 1 to stand beside them. When told to stay, use stay with seconds -1 after arriving.',
     'Counts are exact: rely on the measured inventory change, not on beliefs.',
+    'Mining at a chosen generator: one collectBlocks with at {"block_loc":[x,y,z]} for the whole count. Never break bridges or player builds unless the player explicitly asks.',
     T45_HONEST_RULE,
     T46_INVENTORY_FIRST_RULE,
     'Memory (T34): you may add "memory_ops" (same format as the reflex) to save a finished deed, a place or a future goal.',

@@ -26,7 +26,7 @@ export const REACTIVE_TOOL_REGISTRY: readonly CategorizedToolDef[] = [
     { name: 'break_block', category: 'build', signature: 'break_block({ x, y, z })', summary: 'Break exact block with best tool and verify.' },
     { name: 'fill_blocks_safe', category: 'build', signature: 'fill_blocks_safe({ type, x1, y1, z1, x2, y2, z2, move_out? })', summary: 'Safe /fill that refuses boxes containing bots.' },
 
-    { name: 'collectBlocks', category: 'inventory', signature: 'collectBlocks({ type, num })', summary: 'Mine and collect blocks of a type.' },
+    { name: 'collectBlocks', category: 'inventory', signature: 'collectBlocks({ type, num, at?, allow_built? })', summary: 'Mine and collect blocks of a type. Use at: {block_loc:[x,y,z]} to mine a chosen generator in one loop. Protects bridges and placed blocks.' },
     { name: 'craftRecipe', category: 'inventory', signature: 'craftRecipe({ recipe_name, num })', summary: 'Craft items from inventory.' },
     { name: 'smeltItem', category: 'inventory', signature: 'smeltItem({ item_name, num })', summary: 'Smelt items in a nearby furnace.' },
     { name: 'equip', category: 'inventory', signature: 'equip({ item_name })', summary: 'Equip an item or tool.' },

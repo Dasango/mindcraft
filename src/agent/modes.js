@@ -370,6 +370,8 @@ const modes_list = [
             }
             this.clear_since = 0;
             if (now < this.rest_until) return;
+            const arrived = bot._mcpApproachedPlayer;
+            if (arrived && arrived.username === player.username && now - arrived.at < 60000 && bot.entity.position.distanceTo(arrived.position) < 0.75) return;
             if (this.tries >= 3) {
                 // three moves and still no room: something keeps putting them back together, running water or a
                 // hole with no way out. It stays as it is for a while, longer each time, and other modes get a turn
