@@ -995,6 +995,7 @@ export class MindServerBridge {
         return this._publicJob(job);
     }
     jobStatus(id: any) { const job = this.jobs.get(id); return job ? this._publicJob(job) : { error: `No job "${id}".` }; }
+    getJob(id?: any, agent_name?: any) { return id ? this.jobStatus(id) : this.listJobs(agent_name); }
     listJobs(agent_name: any) { return { jobs: [...this.jobs.values()].filter((j: any) => !agent_name || j.agent === agent_name).map((j: any) => this._publicJob(j)) }; }
     async cancelJob({ id, agent }: any = {}) {
         const targets = [];
@@ -1852,6 +1853,7 @@ export class MindServerBridge {
             init_message: '',
             load_memory: false,
             render_bot_view: true,
+            allow_vision: false,
             narrate_behavior: false,
         };
         const log_fd = openSync(log_path, 'w');
@@ -1949,7 +1951,7 @@ export class MindServerBridge {
                     profile: { name: username, model: { api: 'mock' } },
                     host, port, auth: resolved.auth,
                     minecraft_version: resolved.minecraft_version ?? 'auto',
-                    load_memory: false, init_message: '', render_bot_view: true, narrate_behavior: false,
+                    load_memory: false, init_message: '', render_bot_view: true, allow_vision: false, narrate_behavior: false,
                 });
                 if (created?.error)
                     return { status: 'error', error: `create-agent for ${username} failed: ${created.error}` };

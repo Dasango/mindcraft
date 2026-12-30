@@ -71,15 +71,38 @@ function wire(io: any, root: string): void {
         const isControl = socket.handshake?.auth?.mcp === true;
         if (isControl) controls.add(socket);
         let agentName: string | null = null;
+        let viewInFlight = false;
+        let nextViewAt = 0;
+        let lastView: any = { status: 'view loading' };
 
         const emit = socket.emit;
         socket.emit = function (this: any, event: any, ...args: any[]): any {
             if (event === 'bot-view' && !viewers.has(this)) return true;
-            if (event === 'get-view-frame' && !hasViewers()) {
-                this.flags = {};
-                const callback = args[args.length - 1];
-                if (typeof callback === 'function') queueMicrotask(() => callback(null, { status: 'view loading' }));
-                return true;
+            if (event === 'get-view-frame') {
+                const callback = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
+                const now = Date.now();
+                if (!hasViewers() || viewInFlight || now < nextViewAt) {
+                    this.flags = {};
+                    if (callback) queueMicrotask(() => callback(null, hasViewers() ? lastView : { status: 'view loading' }));
+                    return true;
+                }
+                if (callback) {
+                    viewInFlight = true;
+                    const started = now;
+                    args[args.length - 1] = (err: any, view: any) => {
+                        viewInFlight = false;
+                        const dt = Date.now() - started;
+                        if (err) {
+                            nextViewAt = Date.now() + 2000;
+                            console.log(`[mcp-ui] get-view-frame ${agentName ?? 'agent'} failed after ${dt}ms: ${err?.message ?? err}`);
+                        } else {
+                            if (view && typeof view === 'object') lastView = view;
+                            nextViewAt = Date.now() + Math.max(500, dt * 2);
+                            if (dt > 2000) console.log(`[mcp-ui] get-view-frame ${agentName ?? 'agent'} slow: ${dt}ms`);
+                        }
+                        callback(err, view);
+                    };
+                }
             }
             return emit.call(this, event, ...args);
         };
@@ -144,7 +167,7 @@ function wire(io: any, root: string): void {
                         settings.render_bot_view ??= true;
                         settings.narrate_behavior ??= false;
                         settings.init_message ??= '';
-                        settings.allow_vision ??= true;
+                        settings.allow_vision ??= false;
                     }
                 } else if (name === 'destroy-agent') {
                     conversations.delete(args[0]);
@@ -156,7 +179,9 @@ function wire(io: any, root: string): void {
             return dispatch.call(this, event);
         };
 
-        socket.on('disconnect', () => {
+        socket.on('disconnect', (reason: any) => {
+            if (agentName) console.log(`[mcp-ui] agent ${agentName} socket disconnected (${reason ?? 'unknown'}, view_in_flight=${viewInFlight})`);
+            viewInFlight = false;
             controls.delete(socket);
             viewers.delete(socket);
             if (agentName && agents.get(agentName) === socket) agents.delete(agentName);

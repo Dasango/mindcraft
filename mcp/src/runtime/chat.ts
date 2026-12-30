@@ -57,14 +57,20 @@ export function installChatGuard(client: any, signedCommandChecksum: (version: s
     let lastTimestamp = 0n;
 
     const available = () => !closed && !client.ended && (client.state === undefined || client.state === 'play') && !client.socket?.destroyed;
-    const close = () => {
+    const close = (kind: string, detail?: any) => {
+        if (!closed && detail !== undefined) {
+            let text: string;
+            if (typeof detail === 'string') text = detail;
+            else { try { text = JSON.stringify(detail); } catch { text = String(detail); } }
+            console.log(`[mcp-diag] mc ${kind}: ${text}`);
+        }
         closed = true;
         queue.length = 0;
         if (timer) clearTimeout(timer);
         timer = null;
     };
-    client.on('end', close);
-    client.on('kick_disconnect', close);
+    client.on('end', (reason: any) => close('end', reason ?? 'no reason'));
+    client.on('kick_disconnect', (packet: any) => close('kick', packet?.reason ?? packet));
 
     const transmit = (message: string, options: any) => {
         const write = client.write;

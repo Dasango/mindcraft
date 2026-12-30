@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { MindServerBridge } from '../../dist/bridge/index.js';
+import { installUi } from '../../dist/runtime/ui.js';
+
+test('getJob returns one job by id and lists jobs by agent when id is omitted', () => {
+    const bridge = new MindServerBridge({ mindserverPort: 8099 });
+    bridge.log = () => {};
+    const j1 = { id: 'job-1', agent: 'Mateo', name: 'stay', status: 'running', params: {}, _watchdog: null };
+    const j2 = { id: 'job-2', agent: 'Other', name: 'stay', status: 'done', params: {}, _watchdog: null };
+    bridge.jobs.set(j1.id, j1);
+    bridge.jobs.set(j2.id, j2);
+    assert.equal(bridge.getJob('job-1').id, 'job-1');
+    assert.equal(bridge.getJob('job-1')._watchdog, undefined);
+    const listed = bridge.getJob(undefined, 'Mateo');
+    assert.deepEqual(listed.jobs.map(j => j.id), ['job-1']);
+    assert.match(bridge.getJob('missing').error, /No job/);
+});
+
+test('installUi keeps get-view-frame single-flight and returns cached frame while busy', async () => {
+    class FakeServer extends EventEmitter {
+        attach() { return this; }
+    }
+    const fakeRequire = (id) => {
+        if (id === 'socket.io') return { Server: FakeServer };
+        throw new Error('unexpected require: ' + id);
+    };
+    installUi(fakeRequire, process.cwd());
+    const io = new FakeServer();
+    io.attach();
+    const makeSocket = (auth = {}) => {
+        const s = new EventEmitter();
+        s.connected = true;
+        s.handshake = { auth };
+        s.flags = {};
+        s.sent = [];
+        s.emit = function (event, ...args) { s.sent.push({ event, args }); return true; };
+        s.dispatch = function () {};
+        return s;
+    };
+    const viewer = makeSocket({});
+    const agent = makeSocket({});
+    io.emit('connection', viewer);
+    io.emit('connection', agent);
+    viewer.dispatch(['listen-to-agents']);
+    agent.dispatch(['login-agent', 'Mateo']);
+    const replies = [];
+    agent.emit('get-view-frame', (err, view) => replies.push({ err, view }));
+    agent.emit('get-view-frame', (err, view) => replies.push({ err, view }));
+    assert.equal(agent.sent.filter(x => x.event === 'get-view-frame').length, 1);
+    await new Promise(r => setImmediate(r));
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].view.status, 'view loading');
+    const pendingCb = agent.sent[0].args[agent.sent[0].args.length - 1];
+    pendingCb(null, { frame: Buffer.from([1, 2, 3]) });
+    assert.equal(replies.length, 2);
+    assert.ok(Buffer.isBuffer(replies[1].view.frame));
+    agent.emit('get-view-frame', (err, view) => replies.push({ err, view }));
+    assert.equal(agent.sent.filter(x => x.event === 'get-view-frame').length, 1);
+    await new Promise(r => setImmediate(r));
+    assert.equal(replies.length, 3);
+    assert.ok(Buffer.isBuffer(replies[2].view.frame));
+});

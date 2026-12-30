@@ -128,7 +128,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
         },
         annotations: { destructiveHint: true },
     }, async ({ id, agent }: any) => {
-        const res = await bridge.cancelJob(id, agent);
+        const res = await bridge.cancelJob({ id, agent });
         return res.error ? err(res.error) : ok(res);
     }, ['building', 'gathering']);
 }

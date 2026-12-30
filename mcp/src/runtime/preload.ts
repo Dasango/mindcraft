@@ -5,8 +5,20 @@ import { installUi } from './ui.js';
 import { isMainThread } from 'node:worker_threads';
 
 const root = process.env.MINDCRAFT_MCP_ROOT;
-if (root && isMainThread && process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(root, 'main.js').toLowerCase()) {
-    installUi(createRequire(path.join(root, 'package.json')), root);
+if (root && isMainThread && process.argv[1]) {
+    const entry = path.resolve(process.argv[1]).toLowerCase();
+    if (entry === path.resolve(root, 'main.js').toLowerCase()) {
+        installUi(createRequire(path.join(root, 'package.json')), root);
+    } else if (entry === path.resolve(root, 'src/process/init_agent.js').toLowerCase()) {
+        let last = Date.now();
+        const timer = setInterval(() => {
+            const now = Date.now();
+            const lag = now - last - 1000;
+            last = now;
+            if (lag > 3000) console.log(`[mcp-diag] event loop stalled ${lag}ms`);
+        }, 1000);
+        timer.unref?.();
+    }
 }
 if (root) {
     const require = createRequire(path.join(root, 'package.json'));
