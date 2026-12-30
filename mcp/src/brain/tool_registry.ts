@@ -12,7 +12,7 @@ export interface CategorizedToolDef {
 }
 
 export const REACTIVE_TOOL_REGISTRY: readonly CategorizedToolDef[] = [
-    { name: 'goTo', category: 'move', signature: 'goTo({ target, closeness?, no_dig? })', summary: 'Navigate to player, block_loc, or entity.' },
+    { name: 'goTo', category: 'move', signature: 'goTo({ target, closeness?, no_dig?, precise? })', summary: 'Navigate to player, block_loc, or entity. Use precise: true and closeness 0 or 1 when a player asks you to come to them.' },
     { name: 'enter_building', category: 'move', signature: 'enter_building({ x, y, z, no_dig? })', summary: 'Enter building to a walkable air spot without breaking blocks.' },
     { name: 'follow', category: 'move', signature: 'follow({ target, seconds, follow_dist? })', summary: 'Follow a player or entity.' },
     { name: 'wander', category: 'move', signature: 'wander({ radius?, seconds? })', summary: 'Casual stroll without breaking blocks.' },

@@ -169,10 +169,18 @@ export const actionsList = [
             'target': DESTINATION,
             'closeness': {type: 'float', description: 'How close to get to it.', domain: [0, Infinity], optional: true, default: 3},
             'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 },
-            'no_dig': { type: 'boolean', description: 'Refuse to dig or break blocks while navigating.', optional: true, default: false }
+            'no_dig': { type: 'boolean', description: 'Refuse to dig or break blocks while navigating.', optional: true, default: false },
+            'precise': { type: 'boolean', description: 'For a player: follow their current position and end right next to them on safe dry ground. closeness 0 ends on their spot; 1 ends within one block. Default closeness with precise is 0.', optional: true, default: false }
         },
-        perform: runAsAction(async (agent, target, closeness, range, no_dig) => {
+        perform: runAsAction(async (agent, target, closeness, range, no_dig, precise) => {
             const bot = agent.bot;
+            if (precise) {
+                if (!target.player) {
+                    skills.log(bot, 'precise only works with a player target.');
+                    return false;
+                }
+                return await skills.approachPlayer(bot, target.player, Math.min(closeness, 1));
+            }
             if (target.player) return await skills.goToPlayer(bot, target.player, closeness);
             if (target.block_type) return await skills.goToNearestBlock(bot, target.block_type, closeness, range);
             if (target.entity_type) return await skills.goToNearestEntity(bot, target.entity_type, closeness, range);

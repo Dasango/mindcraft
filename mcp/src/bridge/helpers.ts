@@ -215,6 +215,11 @@ export function sanitizeCommandParams(name: string, params: Record<string, unkno
             clean.recipe_name = rn;
         }
     }
+    if (name === 'goTo' && clean.precise === true) {
+        if (clean.closeness == null) clean.closeness = 0;
+        if (typeof clean.closeness !== 'number' || clean.closeness > 1) return { error: 'precise goTo requires closeness between 0 and 1.' };
+        clean.no_dig = true;
+    }
     if (name === 'goTo' || name === 'follow' || name === 'locate') {
         if (typeof clean.target === 'string' && clean.target.trim()) {
             clean.target = { player: clean.target.trim() };

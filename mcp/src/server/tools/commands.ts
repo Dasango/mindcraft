@@ -5,7 +5,7 @@ import { agentParam, err, ok, type ToolContext } from './context.js';
 
 const DYNAMIC_DESCRIPTION_OVERRIDES: Record<string, string> = {
     say: 'Send a brief, natural Minecraft chat message (non-interrupting; prefer send_chat in core).',
-    goTo: 'Walk to a target. Pass target as {"player":"Name"} (or "Name"), {"block_loc":[x,y,z]} (or [x,y,z]), {"block_type":"oak_log"}, or {"entity_type":"cow"}. Optional closeness, no_dig.',
+    goTo: 'Walk to a target. Pass target as {"player":"Name"} (or "Name"), {"block_loc":[x,y,z]} (or [x,y,z]), {"block_type":"oak_log"}, or {"entity_type":"cow"}. Optional closeness, no_dig. For "come here" requests set precise: true with a player target: the bot tracks the moving player and ends on safe dry ground at closeness 0 (their spot, default) or within closeness 1. Other movement keeps its usual distance.',
     follow: 'Follow a player or entity. Pass target as {"player":"Name"} (or "Name") and seconds (e.g. 60 or -1 for continuous).',
     stop: 'Stop the current movement or action immediately.',
     moveAway: 'Step away from current position by distance blocks (default 4).',

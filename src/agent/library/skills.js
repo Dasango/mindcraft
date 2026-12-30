@@ -6009,11 +6009,16 @@ export async function goToPlayer(bot, username, distance=3) {
     distance = Math.max(distance, 0.5);
     const goal = new pf.goals.GoalFollow(player, distance);
 
-    await goToGoal(bot, goal, true);
+    await goToGoal(bot, goal, { no_dig: true });
 
     log(bot, `You have reached ${username}.`);
 }
 
+
+export async function approachPlayer(bot, username, closeness=0) {
+    const runtime = await import('../../../mcp/dist/runtime/approach.js');
+    return await runtime.approachPlayer(bot, username, closeness, { pf, goToGoal, safeStandAt, log });
+}
 
 export async function followPlayer(bot, username, distance=4, seconds=-1) {
     /**

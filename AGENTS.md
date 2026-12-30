@@ -29,6 +29,7 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
   }
   ```
 - **Move:** `goTo({ agent: "Mateo", target: { player: "Alejo28mil" }, closeness: 2 })` (also accepts player name string `"Alejo28mil"`, `{ block_loc: [x, y, z] }`, or `[x, y, z]`)
+- **Come to me:** `goTo({ agent: "Mateo", target: { player: "Alejo28mil" }, precise: true, closeness: 0 })` ends on the player's current spot; `closeness: 1` ends right beside him. Use this whenever David asks Mateo to come here / come to me / stand next to or exactly where he is. It tracks the moving player and stays on safe dry ground. Other movement can stay loose.
 - **Follow:** `follow({ agent: "Mateo", target: { player: "Alejo28mil" }, seconds: -1 })` (also accepts `"Alejo28mil"`)
 - **Stop:** `stop({ agent: "Mateo" })`
 - **Items / Chests (load `inventory` skill first):** `putInChest({ agent: "Mateo", items: { dirt: 1 } })`, `givePlayer({ agent: "Mateo", player_name: "Alejo28mil", items: { oak_log: 6 } })` (also accepts `item_name` + `num`)
@@ -38,6 +39,7 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
 ## 2. Live Gameplay Playbook (DO / DON'T)
 
 ### DO
+- **Wait for movement to finish before calling stay.** If the player says come here and stay with me, wait for the precise goTo to finish (foreground, or its action_finished event), then call stay with seconds -1. batch_actions runs its actions concurrently, so a stay in the same batch interrupts the movement.
 - **Use `send_chat`** (in core, non-interrupting) to speak in Minecraft chat like a real human player: brief, casual, natural, and in English by default, switching language only when the player clearly writes in another language. Never narrate coordinates, phase numbers, or robotic status dumps.
 - **Reply and act in ONE turn with `batch_actions`:** Whenever a player asks for something, pair `send_chat` with the movement/gameplay action inside a single `batch_actions` call.
 - **Keep the player informed on slow tasks:** When an action will take more than a few seconds (gathering, crafting, long walk, building), immediately send a short casual heads-up in the language Mateo is currently speaking via `send_chat` in the same `batch_actions` call (and pass `background: true` for long actions) so the player is never left guessing.
