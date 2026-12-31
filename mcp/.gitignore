@@ -1,0 +1,6 @@
+TODOS.md
+REFACTOR_PLAN.md
+dist/
+*.log
+.env
+.env.*
