@@ -71,6 +71,24 @@ const server = http.createServer(async (req, res) => {
         }
         return;
     }
+    if (req.method === 'GET' && url.pathname === '/events') {
+        try {
+            const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+            const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+            const agent = url.searchParams.get('agent') || undefined;
+            const args = agent ? { since, agent } : { since };
+            const r = await client.callTool({ name: 'get_events', arguments: args }, undefined, { timeout: 10000 });
+            const structured = r.structuredContent ?? {};
+            sendJson(res, 200, {
+                ok: !r.isError,
+                latest_seq: structured.latest_seq ?? since,
+                events: Array.isArray(structured.events) ? structured.events : [],
+            });
+        } catch (e) {
+            sendJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+        }
+        return;
+    }
     if (req.method === 'POST' && url.pathname === '/shutdown') {
         sendJson(res, 200, { ok: true, shutting_down: true });
         setTimeout(() => { void shutdown(0); }, 50);
@@ -100,7 +118,10 @@ const server = http.createServer(async (req, res) => {
                 });
                 return;
             }
+            const startedAt = Date.now();
             const r = await client.callTool({ name, arguments: args }, undefined, { timeout });
+            const elapsedMs = Date.now() - startedAt;
+            process.stderr.write('[bridge-call] ' + name + ' ok=' + (!r.isError) + ' ms=' + elapsedMs + ' args=' + JSON.stringify(args) + '\n');
             const text = (r.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
             if ((name === 'start_bot' || name === 'bot_status') && !r.isError && r.structuredContent?.status !== 'needs_input') {
                 process.stderr.write('MindServer UI: ' + (r.structuredContent?.ui_url ?? uiUrl) + '\n');

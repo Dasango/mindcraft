@@ -610,6 +610,9 @@ export class MindServerBridge {
     _drainLifecycleEvents(agent?: string | null) {
         return this._lifecycle_buffer.drain(agent);
     }
+    getRecentEvents(sinceSeq = 0, agent?: string | null) {
+        return this._lifecycle_buffer.peekSince(sinceSeq, agent);
+    }
     resetStaleRunningPlans(agent_name?: string | null, reason: string = 'bot_disconnected') {
         const names = new Set<string>();
         if (agent_name)

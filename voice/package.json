@@ -1,0 +1,15 @@
+{
+  "name": "mindcraft-voice",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time voice call module for Mindcraft Mateo via Gemini Live API and the MCP HTTP bridge.",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "headless": "node src/headless.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

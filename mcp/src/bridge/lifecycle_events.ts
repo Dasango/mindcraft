@@ -126,6 +126,25 @@ export class LifecycleEventBuffer {
         all.sort((a, b) => a.seq - b.seq);
         return all.map(({ type, agent: ag, detail, at }) => ({ type, agent: ag, detail, at }));
     }
+
+    peekSince(sinceSeq = 0, agent?: string | null): { events: LifecycleEventRecord[]; latest_seq: number } {
+        const floor = Number.isFinite(sinceSeq) && sinceSeq > 0 ? sinceSeq : 0;
+        const out: LifecycleEventRecord[] = [];
+        if (agent) {
+            const list = this.events.get(agent) ?? [];
+            for (const ev of list) {
+                if (ev.seq > floor) out.push({ ...ev });
+            }
+        } else {
+            for (const list of this.events.values()) {
+                for (const ev of list) {
+                    if (ev.seq > floor) out.push({ ...ev });
+                }
+            }
+            out.sort((a, b) => a.seq - b.seq);
+        }
+        return { events: out, latest_seq: this.seq };
+    }
 }
 
 export function buildUrgentChatPayload(input: {

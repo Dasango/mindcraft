@@ -134,3 +134,18 @@ test('installUi handles capture-view, get-agent-state, and injects MCP UI into i
     stateCall.args[0](null, { health: 20 });
     assert.equal(liveState.health, 20);
 });
+
+test('getRecentEvents peeks lifecycle events by seq without advancing drain cursor', () => {
+    const bridge = new MindServerBridge({ mindserverPort: 8099 });
+    bridge.log = () => {};
+    bridge._recordLifecycleEvent('hurt', 'Mateo', { health: 14 }, '2026-12-31T00:00:00.000Z');
+    bridge._recordLifecycleEvent('action_finished', 'Mateo', { action: 'goTo' }, '2026-12-31T00:00:05.000Z');
+    const first = bridge.getRecentEvents(0, 'Mateo');
+    assert.equal(first.events.length, 2);
+    assert.equal(first.latest_seq, 2);
+    const second = bridge.getRecentEvents(1, 'Mateo');
+    assert.equal(second.events.length, 1);
+    assert.equal(second.events[0].type, 'action_finished');
+    const drained = bridge._drainLifecycleEvents('Mateo');
+    assert.equal(drained.length, 2);
+});

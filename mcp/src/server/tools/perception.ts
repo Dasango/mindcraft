@@ -16,6 +16,17 @@ export function registerPerceptionTools(ctx: ToolContext): void {
         return state?.error ? err(state.error) : ok(state);
     }, 'core');
 
+    register('get_events', {
+        description: 'Read recent lifecycle and game events without consuming the chat listener queue.',
+        inputSchema: {
+            since: z.number().int().nonnegative().optional(),
+            agent: agentParam,
+        },
+        annotations: { readOnlyHint: true },
+    }, async ({ since, agent }: any) => {
+        return ok(bridge.getRecentEvents(since ?? 0, agent));
+    }, 'core');
+
     register('get_history', {
         description: 'Bot recent turns and history (debug).',
         inputSchema: { agent: agentParam },

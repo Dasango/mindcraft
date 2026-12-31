@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mateo Voice Call — Mindcraft</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #171a23;
+    --border: #262b38;
+    --text: #e6e9f2;
+    --muted: #8b93a7;
+    --green: #22c55e;
+    --red: #ef4444;
+    --amber: #f59e0b;
+    --accent: #6366f1;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .avatar {
+    width: 38px; height: 38px; border-radius: 10px;
+    background: linear-gradient(135deg, #22c55e, #0ea5e9);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 18px; color: #081018;
+  }
+  .title h1 { margin: 0; font-size: 16px; }
+  .title p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+  .badges { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .badge {
+    font-size: 12px; padding: 5px 10px; border-radius: 999px;
+    background: #1f2431; border: 1px solid var(--border);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--green); }
+  .dot.off { background: var(--red); }
+  .dot.warn { background: var(--amber); }
+  a.ui-link {
+    color: #93c5fd; text-decoration: none; font-size: 12px;
+    padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
+  }
+  a.ui-link:hover { background: #1f2431; }
+  .controls {
+    display: flex; gap: 10px; align-items: center;
+    padding: 14px 22px; background: #12151e; border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  button {
+    border: none; border-radius: 10px; padding: 10px 18px;
+    font-size: 14px; font-weight: 600; cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  #btnStart { background: var(--green); color: #06140c; }
+  #btnStop { background: var(--red); color: #fff; }
+  #btnMute { background: #262b38; color: var(--text); }
+  .latency { margin-left: auto; font-size: 12px; color: var(--muted); }
+  main {
+    flex: 1; display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px;
+    padding: 16px 22px; min-height: 0;
+  }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; display: flex; flex-direction: column; min-height: 360px; overflow: hidden;
+  }
+  .card-head {
+    padding: 11px 14px; border-bottom: 1px solid var(--border);
+    font-size: 13px; font-weight: 600; color: var(--muted);
+    display: flex; justify-content: space-between;
+  }
+  .feed {
+    flex: 1; padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg {
+    padding: 10px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45;
+    max-width: 90%;
+  }
+  .msg.user { background: #1e293b; align-self: flex-end; }
+  .msg.assistant { background: #1b2820; border: 1px solid #224430; align-self: flex-start; }
+  .msg.system { background: #241f18; border: 1px solid #49381d; color: #fcd34d; align-self: center; font-size: 12px; }
+  .msg .role { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .tool-item {
+    padding: 10px 12px; border-radius: 10px; background: #12151e;
+    border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .tool-item .t-head { display: flex; justify-content: space-between; margin-bottom: 4px; font-weight: 600; }
+  .tool-item .ok { color: var(--green); }
+  .tool-item .err { color: var(--red); }
+  .tool-item pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; }
+  .text-bar {
+    display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border);
+    background: #12151e;
+  }
+  .text-bar input {
+    flex: 1; background: #171a23; border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 12px; color: var(--text); font-size: 13px;
+  }
+  .text-bar button { background: var(--accent); color: #fff; padding: 9px 14px; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="avatar">M</div>
+    <div class="title">
+      <h1>Mateo Voice Call</h1>
+      <p>Live voice chat + Minecraft MCP bridge</p>
+    </div>
+  </div>
+  <div class="badges">
+    <span class="badge"><span id="callDot" class="dot"></span><span id="callState">Idle</span></span>
+    <span class="badge"><span id="bridgeDot" class="dot"></span><span id="bridgeState">Bridge: checking...</span></span>
+    <a id="uiLink" class="ui-link" href="http://localhost:8080" target="_blank" rel="noopener">MindServer UI</a>
+  </div>
+</header>
+
+<div class="controls">
+  <button id="btnStart">Start Call</button>
+  <button id="btnStop" disabled>Hang Up</button>
+  <button id="btnMute" disabled>Mute Mic</button>
+  <span class="latency" id="latencyLabel">Latency: —</span>
+</div>
+
+<main>
+  <section class="card">
+    <div class="card-head">
+      <span>Live Transcript</span>
+      <span id="modelLabel">Gemini Live</span>
+    </div>
+    <div class="feed" id="transcriptFeed"></div>
+    <form class="text-bar" id="textForm">
+      <input id="textInput" type="text" placeholder="Type a fallback line during a call..." autocomplete="off" />
+      <button type="submit" id="btnSendText" disabled>Send</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span>MCP Tool Calls</span>
+      <span id="toolCount">0 calls</span>
+    </div>
+    <div class="feed" id="toolFeed"></div>
+  </section>
+</main>
+
+<script>
+const btnStart = document.getElementById('btnStart');
+const btnStop = document.getElementById('btnStop');
+const btnMute = document.getElementById('btnMute');
+const btnSendText = document.getElementById('btnSendText');
+const textForm = document.getElementById('textForm');
+const textInput = document.getElementById('textInput');
+const callDot = document.getElementById('callDot');
+const callState = document.getElementById('callState');
+const bridgeDot = document.getElementById('bridgeDot');
+const bridgeState = document.getElementById('bridgeState');
+const uiLink = document.getElementById('uiLink');
+const modelLabel = document.getElementById('modelLabel');
+const latencyLabel = document.getElementById('latencyLabel');
+const transcriptFeed = document.getElementById('transcriptFeed');
+const toolFeed = document.getElementById('toolFeed');
+const toolCount = document.getElementById('toolCount');
+
+let ws = null;
+let audioCtx = null;
+let micStream = null;
+let micNode = null;
+let muted = false;
+let nextPlayTime = 0;
+let activeSources = [];
+let toolsCalled = 0;
+let currentBubbles = { user: null, assistant: null };
+
+function setBridgeBadge(online, uiUrl) {
+  bridgeDot.className = 'dot ' + (online ? 'on' : 'off');
+  bridgeState.textContent = online ? 'Bridge: connected' : 'Bridge: offline';
+  if (uiUrl) uiLink.href = uiUrl;
+}
+
+function setCallBadge(state, dotClass) {
+  callDot.className = 'dot ' + dotClass;
+  callState.textContent = state;
+}
+
+function appendSystem(text) {
+  const el = document.createElement('div');
+  el.className = 'msg system';
+  el.textContent = text;
+  transcriptFeed.appendChild(el);
+  transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+}
+
+function updateTranscript(role, text) {
+  if (!currentBubbles[role]) {
+    const el = document.createElement('div');
+    el.className = 'msg ' + role;
+    const label = document.createElement('div');
+    label.className = 'role';
+    label.textContent = role === 'user' ? 'You' : 'Mateo';
+    const body = document.createElement('div');
+    el.appendChild(label);
+    el.appendChild(body);
+    transcriptFeed.appendChild(el);
+    currentBubbles[role] = body;
+  }
+  currentBubbles[role].textContent = text;
+  transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+}
+
+function appendToolCall(tc) {
+  toolsCalled += 1;
+  toolCount.textContent = toolsCalled + (toolsCalled === 1 ? ' call' : ' calls');
+  const el = document.createElement('div');
+  el.className = 'tool-item';
+  const head = document.createElement('div');
+  head.className = 't-head';
+  const nameSpan = document.createElement('span');
+  nameSpan.textContent = tc.name + ' (' + tc.duration_ms + ' ms)';
+  const statusSpan = document.createElement('span');
+  statusSpan.className = tc.ok ? 'ok' : 'err';
+  statusSpan.textContent = tc.ok ? 'OK' : 'ERROR';
+  head.appendChild(nameSpan);
+  head.appendChild(statusSpan);
+  const pre = document.createElement('pre');
+  pre.textContent = JSON.stringify(tc.args);
+  el.appendChild(head);
+  el.appendChild(pre);
+  toolFeed.appendChild(el);
+  toolFeed.scrollTop = toolFeed.scrollHeight;
+}
+
+function flushPlayback() {
+  for (const src of activeSources) {
+    try { src.stop(); } catch { }
+  }
+  activeSources = [];
+  if (audioCtx) nextPlayTime = audioCtx.currentTime;
+}
+
+function playPcm24k(base64Data) {
+  if (!audioCtx) return;
+  const bin = atob(base64Data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const view = new DataView(bytes.buffer);
+  const samples = bytes.length / 2;
+  const float32 = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) float32[i] = view.getInt16(i * 2, true) / 32768;
+  const buf = audioCtx.createBuffer(1, samples, 24000);
+  buf.getChannelData(0).set(float32);
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioCtx.destination);
+  const startAt = Math.max(audioCtx.currentTime, nextPlayTime);
+  src.start(startAt);
+  nextPlayTime = startAt + buf.duration;
+  activeSources.push(src);
+  src.onended = () => {
+    activeSources = activeSources.filter((s) => s !== src);
+  };
+}
+
+function downsampleTo16kPcm(float32, inputRate) {
+  const ratio = inputRate / 16000;
+  const outLen = Math.max(1, Math.round(float32.length / ratio));
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const idx = Math.min(float32.length - 1, Math.floor(i * ratio));
+    const s = Math.max(-1, Math.min(1, float32[idx]));
+    out[i] = s < 0 ? s * 32768 : s * 32767;
+  }
+  return out.buffer;
+}
+
+async function startMic() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  nextPlayTime = audioCtx.currentTime;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    appendSystem('No microphone available in this browser; text input still works.');
+    return;
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const src = audioCtx.createMediaStreamSource(micStream);
+    micNode = audioCtx.createScriptProcessor(4096, 1, 1);
+    micNode.onaudioprocess = (ev) => {
+      if (muted || !ws || ws.readyState !== 1) return;
+      const pcm = downsampleTo16kPcm(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate);
+      ws.send(pcm);
+    };
+    src.connect(micNode);
+    micNode.connect(audioCtx.destination);
+  } catch (err) {
+    appendSystem('Mic permission unavailable: ' + err.message);
+  }
+}
+
+function stopCall() {
+  flushPlayback();
+  if (micNode) { try { micNode.disconnect(); } catch { } micNode = null; }
+  if (micStream) { for (const t of micStream.getTracks()) t.stop(); micStream = null; }
+  if (audioCtx) { try { audioCtx.close(); } catch { } audioCtx = null; }
+  if (ws) {
+    try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop' })); } catch { }
+    try { ws.close(); } catch { }
+    ws = null;
+  }
+  btnStart.disabled = false;
+  btnStop.disabled = true;
+  btnMute.disabled = true;
+  btnSendText.disabled = true;
+  setCallBadge('Idle', '');
+}
+
+btnStart.addEventListener('click', async () => {
+  btnStart.disabled = true;
+  setCallBadge('Connecting...', 'warn');
+  await startMic();
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/ws');
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'start' }));
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'session_started') {
+      setCallBadge('On Call', 'on');
+      setBridgeBadge(msg.bridge_online, msg.ui_url);
+      btnStop.disabled = false;
+      btnMute.disabled = false;
+      btnSendText.disabled = false;
+      appendSystem('Call connected (' + msg.tools_count + ' MCP tools ready).');
+    } else if (msg.type === 'bridge_status') {
+      setBridgeBadge(msg.online, msg.ui_url);
+      appendSystem(msg.online ? 'Minecraft bridge connected.' : 'Minecraft bridge offline — voice call stays active.');
+    } else if (msg.type === 'transcript') {
+      updateTranscript(msg.role, msg.text);
+    } else if (msg.type === 'audio') {
+      playPcm24k(msg.data);
+    } else if (msg.type === 'interrupted') {
+      flushPlayback();
+      currentBubbles.assistant = null;
+    } else if (msg.type === 'turn_complete') {
+      currentBubbles.user = null;
+      currentBubbles.assistant = null;
+    } else if (msg.type === 'turn_latency') {
+      latencyLabel.textContent = 'First audio: ' + msg.first_audio_ms + ' ms';
+    } else if (msg.type === 'tool_call') {
+      appendToolCall(msg);
+    } else if (msg.type === 'error') {
+      appendSystem('Error: ' + msg.message);
+    }
+  };
+  ws.onclose = () => {
+    if (!btnStop.disabled) stopCall();
+  };
+});
+
+btnStop.addEventListener('click', () => {
+  appendSystem('Call ended.');
+  stopCall();
+});
+
+btnMute.addEventListener('click', () => {
+  muted = !muted;
+  btnMute.textContent = muted ? 'Unmute Mic' : 'Mute Mic';
+});
+
+textForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const text = textInput.value.trim();
+  if (!text || !ws || ws.readyState !== 1) return;
+  updateTranscript('user', text);
+  currentBubbles.user = null;
+  ws.send(JSON.stringify({ type: 'text', text }));
+  textInput.value = '';
+});
+
+async function refreshHealth() {
+  try {
+    const res = await fetch('/api/health');
+    const data = await res.json();
+    setBridgeBadge(data.bridge_online, data.ui_url);
+    if (data.model) modelLabel.textContent = data.model.replace('models/', '');
+  } catch { }
+}
+refreshHealth();
+setInterval(refreshHealth, 4000);
+</script>
+</body>
+</html>
