@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { installChatGuard } from './chat.js';
 import { installUi } from './ui.js';
@@ -8,7 +8,19 @@ const root = process.env.MINDCRAFT_MCP_ROOT;
 if (root && isMainThread && process.argv[1]) {
     const entry = path.resolve(process.argv[1]).toLowerCase();
     if (entry === path.resolve(root, 'main.js').toLowerCase()) {
-        installUi(createRequire(path.join(root, 'package.json')), root);
+        const req = createRequire(path.join(root, 'package.json'));
+        installUi(req, root);
+        const cp = req('node:child_process');
+        const origSpawn = cp.spawn;
+        cp.spawn = function (command: any, args?: any, options?: any) {
+            if (Array.isArray(args)) {
+                const merged = options && typeof options === 'object' ? { windowsHide: true, ...options } : { windowsHide: true };
+                return origSpawn.call(this, command, args, merged);
+            }
+            const merged = args && typeof args === 'object' ? { windowsHide: true, ...args } : { windowsHide: true };
+            return origSpawn.call(this, command, merged);
+        };
+        syncBuiltinESMExports();
     } else if (entry === path.resolve(root, 'src/process/init_agent.js').toLowerCase()) {
         let last = Date.now();
         const timer = setInterval(() => {

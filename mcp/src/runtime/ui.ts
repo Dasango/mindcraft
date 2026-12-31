@@ -1,16 +1,92 @@
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 type Turn = { role: 'user' | 'assistant'; content: string; time: number };
+
+const MCP_UI_OPEN_HOOK = "                if (typeof openMcpSections === 'function') openMcpSections(agent);";
+const MCP_UI_SCRIPT = [
+    "        let mcpUi = false;",
+    "        function syncMcpUi() {",
+    "            socket.emit('get-mcp-ui', res => {",
+    "                if (!res?.enabled) return;",
+    "                mcpUi = true;",
+    "                for (const [name, message] of Object.entries(res.latest || {})) showMcpMessage(name, message);",
+    "                currentAgents.forEach(openMcpSections);",
+    "            });",
+    "        }",
+    "        function showMcpMessage(name, message) {",
+    "            lastMessage[name] = message;",
+    "            const el = agentEl(name, 'message');",
+    "            if (el) { el.textContent = message; el.title = message; }",
+    "            if (historyOpen[name]) loadHistory(name);",
+    "        }",
+    "        function openMcpSections(agent) {",
+    "            if (!mcpUi) return;",
+    "            const name = agent.name;",
+    "            if (inventoryOpen[name] === undefined) {",
+    "                inventoryOpen[name] = false;",
+    "                if (agentEl(name, 'inventory')) toggleInventory(name);",
+    "            }",
+    "            if (historyOpen[name] === undefined && agentEl(name, 'historyWrap')) {",
+    "                historyOpen[name] = false;",
+    "                toggleHistory(name);",
+    "            }",
+    "        }",
+    "        socket.on('connect', syncMcpUi);",
+    "        socket.on('mcp-ui-message', showMcpMessage);",
+    "        if (socket.connected) syncMcpUi();",
+    "",
+].join("\n");
+
+export function injectMcpUiHtml(html: string): string {
+    let out = html;
+    if (!out.includes('openMcpSections')) {
+        const viewAnchor = "                applyView(agent.name);\n                if (commandsOpen[agent.name]";
+        const replacement = "                applyView(agent.name);\n" + MCP_UI_OPEN_HOOK + "\n                if (commandsOpen[agent.name]";
+        out = out.replace(viewAnchor, replacement);
+    }
+    if (!out.includes('get-mcp-ui')) {
+        const outputAnchor = "        socket.on('bot-output', (name, message) => {";
+        out = out.replace(outputAnchor, MCP_UI_SCRIPT + "\n" + outputAnchor);
+    }
+    return out;
+}
+
+function patchHttpServer(httpServer: any, root: string): void {
+    const htmlPath = path.join(root, 'src/mindcraft/public/index.html');
+    const origEmit = httpServer.emit;
+    httpServer.emit = function (this: any, event: any, ...args: any[]) {
+        if (event === 'request') {
+            const [req, res] = args;
+            const urlPath = typeof req?.url === 'string' ? req.url.split('?')[0] : '';
+            if (req?.method === 'GET' && (urlPath === '/' || urlPath === '/index.html')) {
+                try {
+                    const patched = injectMcpUiHtml(readFileSync(htmlPath, 'utf8'));
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(patched);
+                    return true;
+                } catch {}
+            }
+        }
+        return origEmit.call(this, event, ...args);
+    };
+}
 
 export function installUi(require: NodeJS.Require, root: string): void {
     const { Server } = require('socket.io');
     const proto = Server.prototype;
     const attach = proto.attach;
     const installed = new WeakSet<object>();
+    const patchedServers = new WeakSet<object>();
 
     proto.attach = function (this: any, ...args: any[]) {
         const result = attach.apply(this, args);
+        const httpServer = args[0];
+        if (httpServer && typeof httpServer === 'object' && typeof httpServer.emit === 'function' && !patchedServers.has(httpServer)) {
+            patchedServers.add(httpServer);
+            patchHttpServer(httpServer, root);
+        }
         if (!installed.has(this)) {
             installed.add(this);
             wire(this, root);
@@ -21,6 +97,7 @@ export function installUi(require: NodeJS.Require, root: string): void {
 
 function wire(io: any, root: string): void {
     const agents = new Map<string, any>();
+    const inGame = new Set<string>();
     const controls = new Set<any>();
     const viewers = new Set<any>();
     const listening = new WeakSet<object>();
@@ -113,9 +190,38 @@ function wire(io: any, root: string): void {
             const callback = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
 
             try {
-                if (name === 'connect-agent-process' || name === 'login-agent') {
+                if (name === 'connect-agent-process') {
                     agentName = String(args[0]);
                     agents.set(agentName, socket);
+                } else if (name === 'login-agent') {
+                    agentName = String(args[0]);
+                    agents.set(agentName, socket);
+                    inGame.add(agentName);
+                } else if (name === 'capture-view') {
+                    const targetName = String(args[0]);
+                    const opts = typeof args[1] === 'function' ? {} : (args[1] ?? {});
+                    const target = agents.get(targetName);
+                    if (!target?.connected || !inGame.has(targetName)) {
+                        callback?.({ status: targetName + ' is not in game.' });
+                        return;
+                    }
+                    const emitter = typeof target.timeout === 'function' ? target.timeout(12000) : target;
+                    emitter.emit('capture-view', opts, (err: any, view: any) => {
+                        callback?.(err ? { status: 'view timeout' } : view);
+                    });
+                    return;
+                } else if (name === 'get-agent-state') {
+                    const targetName = String(args[0]);
+                    const target = agents.get(targetName);
+                    if (!target?.connected || !inGame.has(targetName)) {
+                        callback?.({ error: targetName + ' is not in game.' });
+                        return;
+                    }
+                    const emitter = typeof target.timeout === 'function' ? target.timeout(2500) : target;
+                    emitter.emit('get-full-state', (err: any, state: any) => {
+                        callback?.(err ? { error: targetName + ' did not answer.' } : state);
+                    });
+                    return;
                 } else if (name === 'listen-to-agents') {
                     if (listening.has(socket)) return;
                     listening.add(socket);
@@ -172,6 +278,7 @@ function wire(io: any, root: string): void {
                 } else if (name === 'destroy-agent') {
                     conversations.delete(args[0]);
                     agents.delete(args[0]);
+                    inGame.delete(args[0]);
                 }
             } catch (error) {
                 console.error('MindServer UI integration error:', error);
@@ -184,7 +291,10 @@ function wire(io: any, root: string): void {
             viewInFlight = false;
             controls.delete(socket);
             viewers.delete(socket);
-            if (agentName && agents.get(agentName) === socket) agents.delete(agentName);
+            if (agentName && agents.get(agentName) === socket) {
+                agents.delete(agentName);
+                inGame.delete(agentName);
+            }
         });
     });
 }

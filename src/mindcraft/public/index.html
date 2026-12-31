@@ -1268,7 +1268,6 @@
                 if (draft && agentEl(agent.name, 'input')) agentEl(agent.name, 'input').value = draft;
                 if (window.lastStates?.[agent.name]) applyState(agent.name, window.lastStates[agent.name]);
                 applyView(agent.name);
-                if (typeof openMcpSections === 'function') openMcpSections(agent);
                 if (commandsOpen[agent.name] && agent.in_game) renderCommands(agent.name);
             }
             for (const el of [...agentsEl.querySelectorAll('[data-agent]')]) {
@@ -1443,37 +1442,6 @@
             });
         }
 
-
-        let mcpUi = false;
-        function syncMcpUi() {
-            socket.emit('get-mcp-ui', res => {
-                if (!res?.enabled) return;
-                mcpUi = true;
-                for (const [name, message] of Object.entries(res.latest || {})) showMcpMessage(name, message);
-                currentAgents.forEach(openMcpSections);
-            });
-        }
-        function showMcpMessage(name, message) {
-            lastMessage[name] = message;
-            const el = agentEl(name, 'message');
-            if (el) { el.textContent = message; el.title = message; }
-            if (historyOpen[name]) loadHistory(name);
-        }
-        function openMcpSections(agent) {
-            if (!mcpUi) return;
-            const name = agent.name;
-            if (inventoryOpen[name] === undefined) {
-                inventoryOpen[name] = false;
-                if (agentEl(name, 'inventory')) toggleInventory(name);
-            }
-            if (historyOpen[name] === undefined && agentEl(name, 'historyWrap')) {
-                historyOpen[name] = false;
-                toggleHistory(name);
-            }
-        }
-        socket.on('connect', syncMcpUi);
-        socket.on('mcp-ui-message', showMcpMessage);
-        if (socket.connected) syncMcpUi();
 
         socket.on('bot-output', (name, message) => {
             lastMessage[name] = message;

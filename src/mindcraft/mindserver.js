@@ -510,23 +510,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             agentsStatusUpdate();
         });
 
-        socket.on('capture-view', (agentName, opts, callback) => {
-            const agent = agent_connections[agentName];
-            if (!agent?.socket || !agent.in_game) return callback?.({ status: agentName + ' is not in game.' });
-            agent.socket.timeout(12000).emit('capture-view', opts ?? {}, (err, view) => {
-                callback?.(err ? { status: 'view timeout' } : view);
-            });
-        });
-
         // the commands an agent has, as data, so the page can build a form for each without knowing them
-        socket.on('get-agent-state', (agentName, callback) => {
-            const agent = agent_connections[agentName];
-            if (!agent?.socket || !agent.in_game) return callback?.({ error: agentName + ' is not in game.' });
-            agent.socket.timeout(2500).emit('get-full-state', (err, state) => {
-                callback?.(err ? { error: agentName + ' did not answer.' } : state);
-            });
-        });
-
         socket.on('get-commands', (agentName, callback) => {
             const agent = agent_connections[agentName];
             if (!agent?.socket || !agent.in_game) return callback({ error: `${agentName} is not in game.` });

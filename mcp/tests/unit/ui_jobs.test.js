@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { MindServerBridge } from '../../dist/bridge/index.js';
-import { installUi } from '../../dist/runtime/ui.js';
+import { installUi, injectMcpUiHtml } from '../../dist/runtime/ui.js';
 
 test('getJob returns one job by id and lists jobs by agent when id is omitted', () => {
     const bridge = new MindServerBridge({ mindserverPort: 8099 });
@@ -61,4 +63,74 @@ test('installUi keeps get-view-frame single-flight and returns cached frame whil
     await new Promise(r => setImmediate(r));
     assert.equal(replies.length, 3);
     assert.ok(Buffer.isBuffer(replies[2].view.frame));
+});
+
+test('installUi handles capture-view, get-agent-state, and injects MCP UI into index.html', () => {
+    const repoRoot = path.resolve(process.cwd(), '..');
+    const rawHtml = readFileSync(path.join(repoRoot, 'src/mindcraft/public/index.html'), 'utf8');
+    const patchedHtml = injectMcpUiHtml(rawHtml);
+    assert.ok(patchedHtml.includes("if (typeof openMcpSections === 'function') openMcpSections(agent);"));
+    assert.ok(patchedHtml.includes("socket.emit('get-mcp-ui'"));
+    assert.equal(injectMcpUiHtml(patchedHtml), patchedHtml);
+
+    class FakeServer extends EventEmitter {
+        attach() { return this; }
+    }
+    const fakeRequire = (id) => {
+        if (id === 'socket.io') return { Server: FakeServer };
+        throw new Error('unexpected require: ' + id);
+    };
+    installUi(fakeRequire, repoRoot);
+    const httpServer = new EventEmitter();
+    const io = new FakeServer();
+    io.attach(httpServer);
+
+    let status = 0;
+    let body = '';
+    const fakeRes = {
+        writeHead(code) { status = code; },
+        end(chunk) { body = chunk; },
+    };
+    httpServer.emit('request', { method: 'GET', url: '/' }, fakeRes);
+    assert.equal(status, 200);
+    assert.ok(body.includes("socket.emit('get-mcp-ui'"));
+
+    const makeSocket = (auth = {}) => {
+        const s = new EventEmitter();
+        s.connected = true;
+        s.handshake = { auth };
+        s.flags = {};
+        s.sent = [];
+        s.timeout = () => ({ emit: (event, ...args) => s.emit(event, ...args) });
+        s.emit = function (event, ...args) { s.sent.push({ event, args }); return true; };
+        s.dispatch = function () {};
+        return s;
+    };
+    const control = makeSocket({ mcp: true });
+    const agent = makeSocket({});
+    io.emit('connection', control);
+    io.emit('connection', agent);
+
+    let offlineView = null;
+    control.dispatch(['capture-view', 'Mateo', {}, (res) => { offlineView = res; }]);
+    assert.equal(offlineView.status, 'Mateo is not in game.');
+
+    let offlineState = null;
+    control.dispatch(['get-agent-state', 'Mateo', (res) => { offlineState = res; }]);
+    assert.equal(offlineState.error, 'Mateo is not in game.');
+
+    agent.dispatch(['login-agent', 'Mateo']);
+    let liveView = null;
+    control.dispatch(['capture-view', 'Mateo', { quality: 0.5 }, (res) => { liveView = res; }]);
+    const viewCall = agent.sent.find(x => x.event === 'capture-view');
+    assert.ok(viewCall);
+    viewCall.args[1](null, { frame: Buffer.from([9]) });
+    assert.ok(Buffer.isBuffer(liveView.frame));
+
+    let liveState = null;
+    control.dispatch(['get-agent-state', 'Mateo', (res) => { liveState = res; }]);
+    const stateCall = agent.sent.find(x => x.event === 'get-full-state');
+    assert.ok(stateCall);
+    stateCall.args[0](null, { health: 20 });
+    assert.equal(liveState.health, 20);
 });
