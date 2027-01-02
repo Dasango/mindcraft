@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "mindcraft": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "mcp/server.js"
+      ],
+      "env": {
+        "MCP_KEEP_BOT_RUNNING": "1"
+      }
+    }
+  }
+}

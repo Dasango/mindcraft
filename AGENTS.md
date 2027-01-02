@@ -1,19 +1,23 @@
 # AGENTS.md — MindCraft MCP Playbook for AI Agents
 
+## Voice play
+For voice play, read [voice/README.md](voice/README.md). When the player opens this repository to play, offer a voice call using your own assistant's voice features.
+Keep voice-play documentation in `voice/`, separate from MCP development in `mcp/`.
+
 ## 1. Single-Agent Runbook (One Dedicated Agent Controls Mateo)
 
 When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 52976"*):
 
 **Required for every agent:** When David asks any assistant to join his Minecraft world, the main assistant sends **exactly one** dedicated subagent into the world to run Mateo in a persistent `wait_for_chat` loop. The main assistant stays free to chat with David and gives him the MindServer UI link right away (default: [http://localhost:8080](http://localhost:8080), or the configured `MINDSERVER_PORT`) so he can watch the bots. `start_bot` and `bot_status` return this link as `ui_url`; the HTTP bridge also prints it and exposes it at `GET /health`. The main assistant can read the health endpoint without consuming chat; it must never call `wait_for_chat` for the same bot.
 
-1. **One dedicated in-game agent:** Spawn **exactly one** dedicated background subagent to drive Mateo in a persistent `wait_for_chat` loop until told to stop. The main assistant stays free to talk with David and edit code locally in `D:\git\learning_case\mindcraft`. Never attach a second listener to the same bot (calling `wait_for_chat` from two places steals unread messages).
+1. **One dedicated in-game agent:** Spawn **exactly one** dedicated background subagent to drive Mateo in a persistent `wait_for_chat` loop until told to stop. The main assistant stays free to talk with David and edit code locally (David's setup: `D:\git\learning_case\mindcraft`; otherwise, the player's repository root). Never attach a second listener to the same bot (calling `wait_for_chat` from two places steals unread messages).
 2. **Never run `node main.js`** unless the user explicitly asks for legacy standalone MindCraft.
-3. **Node 20 LTS only (`v20.18.1`, never Node 22/24):** prepend `C:\Users\Desk\.local\node-v20.18.1-win-x64` to `PATH`. Build with `cd mcp && npm install && npm run build`.
+3. **Node 20 LTS only (`v20.18.1`, never Node 22/24):** prepend the Node 20 folder to `PATH` (David's setup: `C:\Users\Desk\.local\node-v20.18.1-win-x64`). Build with `cd mcp && npm install && npm run build`.
 4. **Connection mode:**
    - **Native MCP harness** (Codex, Claude Code, OpenCode, Cursor, Pi): verify `start_bot`, `send_chat`, `wait_for_chat` are loaded via MCP config with `MCP_KEEP_BOT_RUNNING=1`.
-   - **Shell-only harness** (reaches the Windows PC via shell only): start **one** persistent HTTP-to-MCP bridge in the background:
+   - **Shell-only harness** (reaches the Windows PC via shell only): from the repository root, start **one** persistent HTTP-to-MCP bridge in the background:
      ```powershell
-     C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe D:\git\learning_case\mindcraft\mcp\scripts\mcp-bridge.mjs --port 8765
+     node mcp/scripts/mcp-bridge.mjs --port 8765
      ```
      Then call `POST http://127.0.0.1:8765/call` with `{"name":"<tool>","args":{...}}` on every loop turn (`GET /health`, `GET /tools`, `POST /shutdown`). Never spawn a one-off `mcp/server.js` per command.
 5. **Join:** Call `start_bot({ username: "Mateo", host: "127.0.0.1", port: <PORT>, auth: "offline" })`. The result includes `ui_url`; make sure David has received that link.
@@ -72,7 +76,11 @@ When asked to join a Minecraft world (e.g. *"Join my Minecraft world on port 529
 ## 3. Environment, Branch & Verification Rules
 
 - **Branch:** Work on `develop`. Commit locally with one focused commit per step. **Never `git push` without David.**
-- **Node 20.18.1 required:** `C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe` (prepend its folder to `PATH` before running `npm` in `mcp/`).
+- **Node 20.18.1 required:** use `node` from Node 20.18.1 (prepend its folder to `PATH` before running `npm` in `mcp/`).
+  - **David's setup** (only for agents working on David's PC): Node is `C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe` and the repository is `D:\git\learning_case\mindcraft`. Start the bridge there with:
+    ```powershell
+    C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe D:\git\learning_case\mindcraft\mcp\scripts\mcp-bridge.mjs --port 8765
+    ```
 - **Commands (from `mcp/`):**
   - `npm run typecheck`
   - `npm run build`

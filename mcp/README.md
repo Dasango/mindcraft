@@ -5,6 +5,9 @@ MCP server that lets any AI agent (**Codex**, **Claude Code**, **OpenCode**, **C
 - **Host agent as the brain:** the bot runs MindCraft's `mock` model internally.
 - **Token-efficient by design:** lightweight core + on-demand `load_skill` packs (see `mcp/TOOLS_MAP.md`), 0-token local blueprints, 0-token geometry reflexes, deterministic stall/action-end watchdog, 3D flood-fill shelter inspection, and strictly on-demand camera screenshots.
 
+- **Voice play:** To play by talking to Mateo, see [voice/README.md](../voice/README.md).
+  It explains how to use the voice features of ChatGPT/Codex, Claude, or Grok Bot without another API key.
+
 ---
 
 ## 1. Quick Start (Node 20 LTS Required)
@@ -23,13 +26,17 @@ Do **not** run `node main.js` manually. The MCP server spawns and manages the bo
 
 ## 2. Harness Configuration
 
+Ready-made project configs are in [`.mcp.json`](../.mcp.json) for Claude Code and [`.codex/config.toml`](../.codex/config.toml) for Codex. First run `cd mcp && npm install && npm run build`, then return to the repository root and open that root in your assistant. Both configs use the relative path `mcp/server.js`.
+
+Put Node 20 LTS first on `PATH` and replace `<repo>` in the examples below with the full path to your checkout. If Node 20 is not the default `node`, use the full path to your Node 20 executable instead.
+
 Use `MCP_VISION=0` for **text-only harnesses** (e.g. OpenCode) to hide `take_screenshot` and save schema tokens. Leave `MCP_VISION` unset (default `1`) for **vision-capable harnesses** (e.g. Codex, Claude Code, Cursor).
 
 ### Codex (`~/.codex/config.toml`) — Vision-enabled
 ```toml
 [mcp_servers.mindcraft]
-command = "C:/Users/Desk/.local/node-v20.18.1-win-x64/node.exe"
-args = ["C:/path/to/mindcraft/mcp/server.js"]
+command = "node"
+args = ["<repo>/mcp/server.js"]
 
 [mcp_servers.mindcraft.env]
 MCP_KEEP_BOT_RUNNING = "1"
@@ -42,8 +49,8 @@ MCP_KEEP_BOT_RUNNING = "1"
     "mindcraft": {
       "type": "local",
       "command": [
-        "C:\\Users\\Desk\\.local\\node-v20.18.1-win-x64\\node.exe",
-        "C:\\path\\to\\mindcraft\\mcp\\server.js"
+        "node",
+        "<repo>/mcp/server.js"
       ],
       "enabled": true,
       "environment": {
@@ -57,7 +64,7 @@ MCP_KEEP_BOT_RUNNING = "1"
 
 ### Claude Code
 ```powershell
-claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe C:\path\to\mindcraft\mcp\server.js
+claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- node "<repo>/mcp/server.js"
 ```
 
 ### Cursor (`.cursor/mcp.json`)
@@ -65,8 +72,8 @@ claude mcp add mindcraft -e MCP_KEEP_BOT_RUNNING=1 -- C:\Users\Desk\.local\node-
 {
   "mcpServers": {
     "mindcraft": {
-      "command": "C:\\Users\\Desk\\.local\\node-v20.18.1-win-x64\\node.exe",
-      "args": ["C:\\path\\to\\mindcraft\\mcp\\server.js"],
+      "command": "node",
+      "args": ["<repo>/mcp/server.js"],
       "env": {
         "MCP_KEEP_BOT_RUNNING": "1"
       }
@@ -88,7 +95,7 @@ MCP uses MindCraft's existing MindServer web UI on the same port as MindServer. 
 If your agent reaches the PC through a shell rather than native stdio MCP, start **one** persistent bridge with Node 20.18.1 (keeps one stdio MCP connection alive with `MCP_KEEP_BOT_RUNNING=1`):
 
 ```powershell
-C:\Users\Desk\.local\node-v20.18.1-win-x64\node.exe mcp\scripts\mcp-bridge.mjs --port 8765
+node mcp/scripts/mcp-bridge.mjs --port 8765
 ```
 
 Endpoints on `http://127.0.0.1:8765`:

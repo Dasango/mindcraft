@@ -1,0 +1,6 @@
+[mcp_servers.mindcraft]
+command = "node"
+args = ["mcp/server.js"]
+
+[mcp_servers.mindcraft.env]
+MCP_KEEP_BOT_RUNNING = "1"
