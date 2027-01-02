@@ -42,9 +42,10 @@ const MCP_UI_SCRIPT = [
 export function injectMcpUiHtml(html: string): string {
     let out = html;
     if (!out.includes('openMcpSections')) {
-        const viewAnchor = "                applyView(agent.name);\n                if (commandsOpen[agent.name]";
-        const replacement = "                applyView(agent.name);\n" + MCP_UI_OPEN_HOOK + "\n                if (commandsOpen[agent.name]";
-        out = out.replace(viewAnchor, replacement);
+        out = out.replace(
+            /(                applyView\(agent\.name\);)(\r?\n)(                if \(commandsOpen\[agent\.name\])/,
+            (_m, a, nl, b) => a + nl + MCP_UI_OPEN_HOOK + nl + b,
+        );
     }
     if (!out.includes('get-mcp-ui')) {
         const outputAnchor = "        socket.on('bot-output', (name, message) => {";

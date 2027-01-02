@@ -1,4 +1,4 @@
-import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { createRequire, register, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { installChatGuard } from './chat.js';
 import { installUi } from './ui.js';
@@ -22,6 +22,7 @@ if (root && isMainThread && process.argv[1]) {
         };
         syncBuiltinESMExports();
     } else if (entry === path.resolve(root, 'src/process/init_agent.js').toLowerCase()) {
+        register(new URL('./camera_loader.js', import.meta.url));
         let last = Date.now();
         const timer = setInterval(() => {
             const now = Date.now();

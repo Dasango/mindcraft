@@ -149,3 +149,21 @@ test('getRecentEvents peeks lifecycle events by seq without advancing drain curs
     const drained = bridge._drainLifecycleEvents('Mateo');
     assert.equal(drained.length, 2);
 });
+
+test('camera_loader redirects vision_interpreter ./camera.js to camera_proxy.js', async () => {
+    const { resolve } = await import('../../dist/runtime/camera_loader.js');
+    const hit = await resolve(
+        './camera.js',
+        { parentURL: 'file:///D:/git/learning_case/mindcraft/src/agent/vision/vision_interpreter.js' },
+        async () => ({ url: 'fallback' }),
+    );
+    assert.equal(hit.shortCircuit, true);
+    assert.ok(hit.url.endsWith('/dist/runtime/camera_proxy.js'));
+
+    const miss = await resolve(
+        './other.js',
+        { parentURL: 'file:///D:/git/learning_case/mindcraft/src/agent/vision/vision_interpreter.js' },
+        async () => ({ url: 'fallback' }),
+    );
+    assert.equal(miss.url, 'fallback');
+});

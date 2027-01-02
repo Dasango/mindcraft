@@ -119,16 +119,7 @@ All paths relative to `mcp/`:
 
 ---
 
-
-## 6. Voice Call Module (`voice/`, Separate From Chat Loop)
-
-- The voice module lives in `voice/` with its own `package.json` and runs as its own process alongside `mcp/scripts/mcp-bridge.mjs`.
-- **Start order:** Start the persistent HTTP bridge first (`mcp/scripts/mcp-bridge.mjs --port 8765`), then start the voice server (`node voice/src/server.mjs --port 8090 --bridge http://127.0.0.1:8765`) with `GEMINI_API_KEY` set, and give David [http://localhost:8090](http://localhost:8090).
-- **Separate from the chat loop:** The voice module talks ONLY through the HTTP bridge (`/health`, `/tools`, `/events`, `/call`) and **never** calls `wait_for_chat`. The dedicated in-game subagent remains the sole `wait_for_chat` listener. If the bot or bridge drops, the voice call stays alive and reconnects automatically.
-
----
-
-## 7. Where to Read More
+## 6. Where to Read More
 
 - `mcp/README.md` — Setup, harness configs, progressive skill loading, architecture diagram, and environment variables.
 - `mcp/TOOLS_MAP.md` — Complete map of all exposed MCP tools, skill packs, and `send_chat` / `batch_actions` parallelism.
